@@ -19,6 +19,18 @@ class VisionConfig(BaseModel):
     endpoint: str = "http://192.168.1.212:8080/v1"  # local model server
     model: str = "2b-vision"
     max_hz: float = 2.0              # real VLM inference budget
+    timeout: float = 30.0            # seconds per request (connect/read/write/pool)
+    max_retries: int = 1             # retries for transient failures (5xx/429/network)
+    retry_backoff: float = 0.5       # base seconds, doubles per attempt
+    max_tokens: int = 256            # summaries stay compact: text only to planner
+    temperature: float = 0.2
+
+
+class OcrConfig(BaseModel):
+    tesseract_cmd: str = ""          # empty = PATH / default Windows install dir
+    lang: str = "eng"
+    psm: int = 6                     # assume a uniform block of text (crop ROI)
+    min_upscale_height: int = 32     # tiny crops upscaled before OCR (never downscaled)
 
 
 class PlannerConfig(BaseModel):
@@ -40,6 +52,7 @@ class SafetyConfig(BaseModel):
 class Settings(BaseModel):
     capture: CaptureConfig = CaptureConfig()
     vision: VisionConfig = VisionConfig()
+    ocr: OcrConfig = OcrConfig()
     planner: PlannerConfig = PlannerConfig()
     safety: SafetyConfig = SafetyConfig()
 
