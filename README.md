@@ -99,6 +99,25 @@ Move windows or open a dialog while it runs: you should see native 4K
 frames arriving at the configured fps and `[screen-delta]` events printed
 for the changes. Nothing is written to disk (zero retention).
 
+## Safety smoke test (Windows only)
+
+The Phase 5 safety layer (`orbital_dive/safety/`) gates every action by
+reversibility before the executor runs it: irreversible verbs (delete,
+send, pay, publish, overwrite, install) get a preview bubble with a
+countdown and cancel if you touch keyboard/mouse during it; a guard
+scorer queues low-confidence steps for explicit human confirmation; any
+human input pauses the agent loop (user-input priority); and Ctrl+Alt+K
+is a global kill hotkey that stops the loop mid-action. The gate is wired
+into `ReflexExecutor.execute()`, which checks the hook between
+micro-steps. To see the whole flow live:
+
+    python scripts/smoke_safety.py
+
+The demo simulates agent steps (nothing is injected into your apps).
+During the preview countdown, type or move the mouse to cancel; during
+the final long action, press Ctrl+Alt+K to kill it. The overlay shows
+captions and the preview bubble throughout.
+
 ## Setup
 
 On Windows (the real runtime):
