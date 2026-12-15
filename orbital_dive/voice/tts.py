@@ -26,6 +26,7 @@ import queue
 import re
 import sys
 import threading
+import time
 from typing import Callable
 
 from .config import TtsConfig
@@ -134,21 +135,24 @@ class SentenceTts:
                         break
             self._voice = voice
             while True:
+                # Idle only when the queue is empty AND nothing is speaking.
+                # Clear _idle before blocking on get() so wait_idle() cannot
+                # return while a sentence is still queued.
+                if self._queue.empty():
+                    self._idle.set()
                 item = self._queue.get()
                 if item is None:
                     break
+                self._idle.clear()
                 if self._cancel.is_set():
                     self._drain()
                     self._cancel.clear()
                     self._notify(item, False)
                     continue
-                self._idle.clear()
                 try:
                     self._speak_one(voice, item)
                 except Exception:
                     logger.exception("TTS sentence failed: %r", item)
-                finally:
-                    self._idle.set()
         finally:
             self._voice = None
             pythoncom.CoUninitialize()
@@ -218,8 +222,19 @@ class SentenceTts:
         self._buffer = ""
 
     def wait_idle(self, timeout: float | None = None) -> bool:
-        """Block until nothing is queued or speaking. True if idle reached."""
-        return self._idle.wait(timeout)
+        """Block until nothing is queued or speaking. True if idle reached.
+
+        Polls the queue as well as the idle event so a sentence enqueued
+        just before the call cannot be missed by a stale idle flag.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if self._queue.empty() and self._idle.is_set():
+                return True
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False
+            self._idle.wait(min(remaining, 0.05) if remaining is not None else 0.05)
 
     def stop(self) -> None:
         self.cancel()
