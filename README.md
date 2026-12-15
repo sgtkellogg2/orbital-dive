@@ -71,6 +71,19 @@ so everything after the scaffolding phase is built and run there.
 Integrations: Google Workspace, media, tickets and A2A stay as the action
 surface; social/messaging apps are out of scope.
 
+## Overlay smoke test (Windows only)
+
+The Phase 4 overlay (`orbital_dive/overlay/layer.py`) is a transparent,
+click-through, always-on-top layered window: agent cursor, click ripples,
+teaching circles, action captions and dangerous-action preview bubbles.
+The scene model (`overlay/scene.py`) is platform-free and unit-tested
+anywhere; the window itself needs pywin32 on Windows. To see it live:
+
+    python scripts/smoke_overlay.py
+
+While it runs, click and type through it into another app — input must
+pass through and focus must never jump to the overlay.
+
 ## Setup
 
 On Windows (the real runtime):
