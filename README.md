@@ -160,6 +160,25 @@ scratch headless Chrome (query, type, click, DOM read-back). Use
 you started yourself with `--remote-debugging-port=9222`. Unit tests
 (`pytest`) run anywhere with fake backends.
 
+## Perception smoke test (Windows only)
+
+The Phase 2 perception stage (`orbital_dive/perception/`) feeds the small
+vision model a downscaled frame (1080p/720p per `config.py`) and produces
+compact text screen summaries for the planner context. VLM calls are gated
+by the capture delta detector: summarize on change or right before a
+decision (`force=True`), never per frame, and never faster than
+`VisionConfig.max_hz`. Small text is read from native-resolution crops
+(`CropReader`): pytesseract OCR by default (the pixel-path fallback), or
+the VLM on the crop alone when a question is asked. To see it live:
+
+    python scripts/smoke_perception.py --seconds 10
+    python scripts/smoke_perception.py --ocr-only      # no VLM server needed
+
+Open a window with visible text before running: check 3 OCRs a native
+top-center crop and should read real text back. The VLM checks need an
+OpenAI-compatible vision endpoint (`--vlm-url`, default from config);
+they are skipped when it is unreachable. Nothing is written to disk.
+
 ## Setup
 
 On Windows (the real runtime):
