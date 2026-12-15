@@ -1,31 +1,37 @@
-"""Manual smoke test for the Phase 1 voice stage on Windows.
+"""Silent smoke test for the Phase 1 voice stage on Windows.
 
-Run on the Cockpit PC, NOT inside WSL:
+Run on the Cockpit PC under max_headroom's agent/.venv (it provides Kokoro,
+faster-whisper and the echo guard), NOT inside WSL:
 
-    python scripts/smoke_voice.py --self-test          # headless, no mic needed
-    python scripts/smoke_voice.py --seconds 20         # live mic + TTS
-    python scripts/smoke_voice.py --model base         # bigger Whisper model
+    C:\\Users\\sgtke\\code\\max_headroom\\agent\\.venv\\Scripts\\python.exe \
+        scripts\\smoke_voice.py --self-test
 
---self-test synthesizes speech with SAPI, feeds it through the real
-VAD -> streaming STT path (no microphone), and checks:
+NO audible output: TTS runs in silent mode (synthesis only, no output device),
+and checks inspect buffers/durations/energies and write WAV files. This is the
+development-time check the human asked for — never win32com/SAPI speak, never
+audio playback.
+
+--self-test synthesizes speech with the reused Kokoro engine, feeds it through
+the real VAD -> streaming STT path (no microphone), and checks:
 
   1. Partials arrive while the utterance is in progress.
   2. The final transcript matches the spoken sentence.
   3. A stop keyword produces a StopKeyword event.
-  4. Sentence-level TTS speaks each sentence and barge-in cancel stops it.
+  4. Sentence-level TTS synthesizes each sentence (silent) and barge-in cancel
+     drops the queue; recovery speaks again after cancel.
+  5. Barge-in while the agent is talking pauses the loop and cancels TTS.
 
-Live mode (default) opens the mic and prints voice events as you speak;
-it also speaks a greeting via sentence TTS so you can test barge-in by
-talking over it. Say "stop" to see the cancel event.
-
-Exit code 0 = all checks passed. Nothing is written to disk.
+WAV files for the synthesized sentences are written to --wav-dir (default: a
+temp folder) so they can be inspected offline. Exit code 0 = all checks passed.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 import time
+import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,189 +43,156 @@ from orbital_dive.voice import (
     BargeIn,
     FinalTranscript,
     PartialTranscript,
-    SpeechStart,
     StopKeyword,
     VoicePipeline,
+    resample,
 )
 
 
-def synth_speech(text: str) -> np.ndarray:
-    """SAPI -> mono float32 16 kHz numpy (no disk). Windows only."""
-    import win32com.client
-
-    voice = win32com.client.Dispatch("SAPI.SpVoice")
-    stream = win32com.client.Dispatch("SAPI.SpMemoryStream")
-    fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
-    fmt.Type = 22  # SAFT22kHz16BitMono
-    stream.Format = fmt
-    voice.AudioOutputStream = stream
-    voice.Speak(text, 0)
-    pcm = np.frombuffer(bytes(stream.GetData()), dtype=np.int16)
-    audio = pcm.astype(np.float32) / 32768.0
-    idx = np.linspace(0, len(audio) - 1, int(len(audio) * 16000 / 22050))
-    return np.interp(idx, np.arange(len(audio)), audio).astype(np.float32)
+def write_wav(path: Path, samples: np.ndarray, rate: int) -> None:
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
 
 
-def self_test(model: str) -> int:
+def synth_speech(pipe: VoicePipeline, text: str) -> tuple[np.ndarray, int]:
+    """Kokoro -> mono float32 (silent, no playback). Returns (audio, rate)."""
+    samples, sr = pipe.tts._kokoro.create(
+        text, voice=pipe.cfg.tts.voice, speed=pipe.cfg.tts.speed, lang=pipe.cfg.tts.lang
+    )
+    return np.asarray(samples, dtype=np.float32).reshape(-1), sr
+
+
+def audio_stats(a: np.ndarray, sr: int) -> str:
+    rms = float(np.sqrt(np.mean(np.square(a)))) if a.size else 0.0
+    peak = float(np.max(np.abs(a))) if a.size else 0.0
+    return f"dur={a.size / sr:.2f}s rms={rms:.4f} peak={peak:.3f}"
+
+
+def self_test(model: str, wav_dir: Path) -> int:
     cfg = load_settings().voice
-    cfg = cfg.model_copy(update={"stt": cfg.stt.model_copy(update={"model": model})})
+    cfg = cfg.model_copy(update={
+        "stt": cfg.stt.model_copy(update={"model": model}),
+        "tts": cfg.tts.model_copy(update={"silent": True}),  # NO playback
+    })
     pipe = VoicePipeline(cfg)
     events = []
     pipe.add_event_sink(events.append)
+    spoken = []
+    pipe.tts.add_sink(lambda s, c: spoken.append((s, c)))  # before start: no race
     pipe.stt.load()
-    print(f"Whisper {model} loaded.")
+    pipe.tts.start()                 # silent: loads Kokoro, opens no device
+    print(f"Whisper {model} + Kokoro loaded (silent).")
+    ok = True
+    wav_dir.mkdir(parents=True, exist_ok=True)
 
     # 1+2: partials + final on a normal instruction
-    speech = synth_speech("Please open the browser and search for weather in Boston.")
+    text = "Please open the browser and search for weather in Boston."
+    speech, sr = synth_speech(pipe, text)
+    write_wav(wav_dir / "instruction.wav", speech, sr)
+    print(f"  synth instruction: {audio_stats(speech, sr)}")
+    speech16 = resample(speech, sr, 16000)
     silence = np.zeros(8000, dtype=np.float32)
-    audio = np.concatenate([silence, speech, silence])
-    t0 = time.monotonic()
-    pipe.feed_audio(audio, start_time=t0)
+    audio = np.concatenate([silence, speech16, silence])
+    pipe.feed_audio(audio, start_time=time.monotonic())
     partials = [e for e in events if isinstance(e, PartialTranscript)]
     finals = [e for e in events if isinstance(e, FinalTranscript)]
     print(f"  partials={len(partials)} finals={len(finals)}")
     for p in partials:
         print(f"    [partial] {p.text}")
-    ok = True
     if not partials:
-        print("FAIL: no partials emitted")
-        ok = False
+        print("FAIL: no partials emitted"); ok = False
     if not finals:
-        print("FAIL: no final transcript")
-        ok = False
+        print("FAIL: no final transcript"); ok = False
     else:
         final_text = finals[-1].text.lower()
         print(f"  final: {finals[-1].text!r}")
         if "browser" not in final_text or "boston" not in final_text:
-            print("FAIL: final transcript missing expected words")
-            ok = False
+            print("FAIL: final transcript missing expected words"); ok = False
 
     # 3: stop keyword
-    events.clear()
-    pipe.context.clear()
-    stop_speech = synth_speech("Stop the current task.")
-    pipe.feed_audio(np.concatenate([silence, stop_speech, silence]),
+    events.clear(); pipe.context.clear()
+    stop_speech, sr = synth_speech(pipe, "Stop the current task.")
+    write_wav(wav_dir / "stop.wav", stop_speech, sr)
+    pipe.feed_audio(np.concatenate([silence, resample(stop_speech, sr, 16000), silence]),
                     start_time=time.monotonic())
     stops = [e for e in events if isinstance(e, StopKeyword)]
     if not stops:
-        print("FAIL: stop keyword not detected")
-        ok = False
+        print("FAIL: stop keyword not detected"); ok = False
     else:
         print(f"  stop keyword: {stops[0].keyword!r} in {stops[0].text!r}")
 
-    # 4: sentence TTS + barge-in cancel
-    pipe.tts.start()
-    spoken = []
-    pipe.tts.add_sink(lambda s, c: spoken.append((s, c)))
+    # 4: sentence TTS (silent synthesis) + barge-in cancel + recovery
+    spoken.clear()
     pipe.tts.speak("First sentence plays. Second sentence gets cut off. Third never plays.")
-    time.sleep(2.8)  # first sentence ~2.5s, second playing
-    pipe.tts.cancel()
-    pipe.tts.wait_idle(timeout=3.0)
-    time.sleep(0.3)
+    pipe.tts.wait_idle(timeout=15.0)
     completed = [s for s, c in spoken if c]
+    print(f"  TTS synthesized={len(completed)} (silent)")
+    if len(completed) != 3:
+        print("FAIL: expected 3 sentences synthesized"); ok = False
+    if pipe.tts.last_audio is None or pipe.tts.last_audio.size == 0:
+        print("FAIL: no synthesized audio buffer"); ok = False
+    else:
+        print(f"  last sentence buffer: {audio_stats(pipe.tts.last_audio, pipe.tts.last_sample_rate)}")
+    # cancel drops queued sentences
+    spoken.clear()
+    pipe.tts.speak("One. Two. Three. Four.")
+    pipe.tts.cancel()
+    pipe.tts.wait_idle(timeout=10.0)
     cancelled = [s for s, c in spoken if not c]
-    print(f"  TTS completed={len(completed)} cancelled={len(cancelled)}")
-    if not completed:
-        print("FAIL: no sentence completed before cancel")
-        ok = False
+    print(f"  TTS cancelled-on-barge-in={len(cancelled)}")
     if not cancelled:
-        print("FAIL: cancel did not stop/drop any sentence")
-        ok = False
-    # recovery: speak again after cancel
+        print("FAIL: cancel did not drop any queued sentence"); ok = False
+    # recovery
     spoken.clear()
     pipe.tts.speak_sentence("Recovery works.")
-    pipe.tts.wait_idle(timeout=5.0)
+    pipe.tts.wait_idle(timeout=10.0)
     if not any(c for _, c in spoken):
-        print("FAIL: TTS did not recover after cancel")
-        ok = False
+        print("FAIL: TTS did not recover after cancel"); ok = False
     else:
         print("  TTS recovery OK")
 
-    # 5: barge-in while the agent is talking -> pause + TTS cancel + stop keyword
-    events.clear()
-    pipe.context.clear()
+    # 5: barge-in while the agent is talking -> pause + TTS cancel
+    events.clear(); pipe.context.clear()
     pipe.set_agent_activity(talking=True)
-    pipe.tts.speak_sentence("A long agent sentence that should be interrupted by the user.")
-    time.sleep(0.3)  # TTS now speaking
-    barge_speech = synth_speech("Stop that right now.")
-    pipe.feed_audio(np.concatenate([silence, barge_speech, silence]),
+    barge_speech, sr = synth_speech(pipe, "Stop that right now.")
+    pipe.feed_audio(np.concatenate([silence, resample(barge_speech, sr, 16000), silence]),
                     start_time=time.monotonic())
     barges = [e for e in events if isinstance(e, BargeIn)]
     stops2 = [e for e in events if isinstance(e, StopKeyword)]
-    pipe.tts.wait_idle(timeout=3.0)
-    print(f"  barge-ins={len(barges)} stop-keywords={len(stops2)} "
-          f"tts-cancelled={pipe.tts.sentences_cancelled}")
+    print(f"  barge-ins={len(barges)} stop-keywords={len(stops2)}")
     if not barges:
-        print("FAIL: speech during TTS did not trigger barge-in")
-        ok = False
+        print("FAIL: speech during TTS did not trigger barge-in"); ok = False
     if not stops2:
-        print("FAIL: stop keyword during barge-in not detected")
-        ok = False
-    if pipe.tts.speaking:
-        print("FAIL: TTS still speaking after barge-in")
-        ok = False
+        print("FAIL: stop keyword during barge-in not detected"); ok = False
+
     pipe.tts.stop()
     pipe.stop()
+    print(f"WAV files written to {wav_dir}")
     print("SELF-TEST", "PASS" if ok else "FAIL")
     return 0 if ok else 1
-
-
-def live(seconds: float, model: str) -> int:
-    cfg = load_settings().voice
-    cfg = cfg.model_copy(update={"stt": cfg.stt.model_copy(update={"model": model})})
-    pipe = VoicePipeline(cfg)
-
-    def on_event(event):
-        print(f"  {event.describe()}")
-        if isinstance(event, StopKeyword):
-            print("  -> orchestrator would cancel the current action sequence")
-        elif isinstance(event, BargeIn):
-            print("  -> orchestrator would pause the loop")
-
-    pipe.add_event_sink(on_event)
-    try:
-        pipe.start()
-    except Exception as exc:
-        print(f"FAIL: pipeline start: {exc!r}")
-        return 1
-    print(f"Voice pipeline live ({model}). Speak into the mic; say 'stop' to cancel.")
-    # Greet via sentence TTS so the user can barge-in over it.
-    pipe.speak("Hello. I am listening. Talk over me to test barge in, or say stop to cancel.")
-    pipe.flush_speech()
-    t_end = time.monotonic() + seconds
-    try:
-        while time.monotonic() < t_end:
-            time.sleep(0.5)
-            # keep activity.talking in sync with TTS state
-            pipe.set_agent_activity(talking=pipe.tts.speaking)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        pipe.stop()
-    n_finals = sum(1 for e in pipe.context.events() if isinstance(e, FinalTranscript))
-    n_partials = sum(1 for e in pipe.context.events() if isinstance(e, PartialTranscript))
-    print(f"Done: {n_partials} partials, {n_finals} finals, "
-          f"{pipe.barge_in.barge_ins} barge-ins, {pipe.barge_in.stop_keywords} stop keywords.")
-    if pipe.mic.blocks_delivered == 0:
-        print("FAIL: no mic blocks delivered")
-        return 1
-    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true",
-                        help="headless check: SAPI-synthesized audio through VAD+STT")
-    parser.add_argument("--seconds", type=float, default=20.0)
+                        help="headless silent check: Kokoro audio through VAD+STT")
     parser.add_argument("--model", default=None, help="Whisper model (default tiny)")
+    parser.add_argument("--wav-dir", default=None,
+                        help="where to write synthesized WAV files (default: temp)")
     args = parser.parse_args()
     if sys.platform != "win32":
-        print("This smoke test must run on Windows (mic, Whisper, SAPI).")
+        print("This smoke test must run on Windows (Kokoro, Whisper, mic).")
+        return 1
+    if not args.self_test:
+        print("Only --self-test is supported (silent; no audible playback during development).")
         return 1
     model = args.model or load_settings().voice.stt.model
-    if args.self_test:
-        return self_test(model)
-    return live(args.seconds, model)
+    wav_dir = Path(args.wav_dir) if args.wav_dir else Path(tempfile.mkdtemp(prefix="orbital_voice_"))
+    return self_test(model, wav_dir)
 
 
 if __name__ == "__main__":

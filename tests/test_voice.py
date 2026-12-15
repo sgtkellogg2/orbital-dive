@@ -412,7 +412,7 @@ def test_tts_construct():
 def test_tts_start_requires_windows():
     tts = SentenceTts()
     if sys.platform == "win32":
-        pytest.skip("Windows SAPI start is covered by the smoke script")
+        pytest.skip("Windows Kokoro start is covered by the smoke script")
     with pytest.raises(RuntimeError, match="Windows"):
         tts.start()
     tts.stop()                                # safe when never started
@@ -436,6 +436,19 @@ def test_tts_cancel_clears_buffer():
     assert tts._buffer != ""
     tts.cancel()
     assert tts._buffer == ""
+
+
+def test_tts_new_speech_clears_pending_cancel():
+    """A stop on the previous turn must not swallow the next turn's speech."""
+    tts = SentenceTts()
+    tts.speak("Old turn sentence.")
+    tts.cancel()                       # barge-in / stop keyword on old turn
+    assert tts._cancel.is_set()
+    tts.speak("New turn sentence.")    # fresh turn clears the pending cancel
+    assert not tts._cancel.is_set()
+    assert tts._queue.get_nowait() == "New turn sentence."
+    tts.speak_sentence("Direct sentence.")
+    assert not tts._cancel.is_set()
 
 
 def test_pipeline_construct():

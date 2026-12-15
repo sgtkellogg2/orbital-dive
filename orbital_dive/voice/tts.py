@@ -283,9 +283,14 @@ class SentenceTts:
     # -- public API (any thread) -------------------------------------------
 
     def speak(self, text: str) -> None:
-        """Buffer planner text; enqueue each complete sentence immediately."""
+        """Buffer planner text; enqueue each complete sentence immediately.
+
+        New speech starts a fresh turn: it clears any pending barge-in cancel
+        so a stop on the previous turn cannot swallow this one.
+        """
         if not text:
             return
+        self._cancel.clear()
         self._buffer += text
         sentences, partial = split_sentences(self._buffer, self.cfg.sentence_enders)
         self._buffer = partial
@@ -299,15 +304,21 @@ class SentenceTts:
         self._buffer = ""
 
     def speak_sentence(self, sentence: str) -> None:
-        """Enqueue one pre-split sentence directly."""
+        """Enqueue one pre-split sentence directly (fresh turn)."""
         if sentence.strip():
+            self._cancel.clear()
             self._queue.put(sentence.strip())
 
     def cancel(self) -> None:
-        """Barge-in: stop the current sentence and drop the queue."""
+        """Barge-in: stop the current sentence and drop everything queued.
+
+        Drains the queue here (not just in the worker) so a cancel before
+        start(), or with the worker idle, still drops pending sentences.
+        """
         self._cancel.set()
         self._buffer = ""
         self._stop_playback()
+        self._drain()
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until nothing is queued or speaking. True if idle reached.
