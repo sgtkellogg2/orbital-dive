@@ -18,6 +18,8 @@ dependencies = [
     "windows-capture>=1.1; sys_platform == 'win32'",
     "uiautomation>=2.0; sys_platform == 'win32'",
     "pywin32; sys_platform == 'win32'",
+    "sounddevice; sys_platform == 'win32'",
+    "faster-whisper>=1.0; sys_platform == 'win32'",
     "pytesseract",
 ]
 

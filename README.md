@@ -35,6 +35,8 @@ two-PC architecture, builder notes, resolution/frame-rate strategy).
                    teaching circles, action captions, preview bubbles
       planner/     text-only planner client (Strata over the network)
       safety/      dangerous-action gate, user-input priority hook, guard scoring
+      voice/       mic capture + VAD, streaming Whisper STT partials,
+                   sentence-level SAPI TTS, barge-in / stop-keyword events
       config.py    frame rates, model endpoints, VRAM budget knobs
     tests/         smoke tests that run anywhere (no Windows APIs required)
     scripts/       setup helpers
@@ -98,6 +100,31 @@ or right before a decision. To see it live:
 Move windows or open a dialog while it runs: you should see native 4K
 frames arriving at the configured fps and `[screen-delta]` events printed
 for the changes. Nothing is written to disk (zero retention).
+
+## Voice smoke test (Windows only)
+
+The Phase 1 voice stage (`orbital_dive/voice/`) wires mic capture + energy
+VAD into local streaming Whisper (faster-whisper, CPU int8 by default — no
+cloud STT, no torch), emits provisional partial transcripts while you speak
+and a final transcript when you stop, speaks planner output sentence-by-
+sentence through Windows SAPI, and barges in: user speech while the agent
+is talking/acting pauses the loop and cancels TTS; a stop keyword ("stop",
+"cancel", "never mind") in a final transcript cancels the current action
+sequence. All voice events are text (`[voice] ...`) for the orchestrator
+(T-1548). The pure decision logic (VAD, barge-in, sentence splitting,
+partial clock) is unit-tested anywhere; mic/Whisper/SAPI need Windows.
+
+Headless self-test (no mic needed — SAPI-synthesized speech through the
+real VAD+STT path, plus TTS cancel/recovery and barge-in checks):
+
+    python scripts/smoke_voice.py --self-test
+
+Live mode (speak into the mic; talk over the greeting to test barge-in,
+say "stop" to see the cancel event):
+
+    python scripts/smoke_voice.py --seconds 20
+
+Nothing is written to disk (zero retention).
 
 ## Setup
 
