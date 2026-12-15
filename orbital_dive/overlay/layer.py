@@ -177,7 +177,8 @@ class _WindowsBackend:
         self.height = win32api.GetSystemMetrics(win32con.SM_CYVIRTUALSCREEN)
 
         ex_style = (win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT
-                    | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_TOOLWINDOW)
+                    | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_TOOLWINDOW
+                    | win32con.WS_EX_TOPMOST)
         self.hwnd = win32gui.CreateWindowEx(
             ex_style, self._register_class(), "OrbitalDiveOverlay",
             win32con.WS_POPUP,
