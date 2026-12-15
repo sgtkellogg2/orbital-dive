@@ -3,7 +3,7 @@
 Covers the energy VAD state machine, voice event text surface, stop-keyword
 matching, sentence splitting for TTS streaming, the partial clock, barge-in
 decision logic, and the hardware-wrapper API surfaces without starting
-mic/Whisper/SAPI (those need Windows and are covered by the smoke script).
+mic/Whisper/Kokoro (those need Windows and are covered by the smoke script).
 """
 
 import sys

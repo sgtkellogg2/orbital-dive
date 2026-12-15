@@ -36,7 +36,8 @@ two-PC architecture, builder notes, resolution/frame-rate strategy).
       planner/     text-only planner client (Strata over the network)
       safety/      dangerous-action gate, user-input priority hook, guard scoring
       voice/       mic capture + VAD, streaming Whisper STT partials,
-                   sentence-level SAPI TTS, barge-in / stop-keyword events
+                   sentence-level Kokoro neural TTS, barge-in / stop-keyword
+                   events (engines reused from the max_headroom voice avatar)
       config.py    frame rates, model endpoints, VRAM budget knobs
     tests/         smoke tests that run anywhere (no Windows APIs required)
     scripts/       setup helpers
@@ -107,24 +108,38 @@ The Phase 1 voice stage (`orbital_dive/voice/`) wires mic capture + energy
 VAD into local streaming Whisper (faster-whisper, CPU int8 by default — no
 cloud STT, no torch), emits provisional partial transcripts while you speak
 and a final transcript when you stop, speaks planner output sentence-by-
-sentence through Windows SAPI, and barges in: user speech while the agent
-is talking/acting pauses the loop and cancels TTS; a stop keyword ("stop",
-"cancel", "never mind") in a final transcript cancels the current action
-sequence. All voice events are text (`[voice] ...`) for the orchestrator
-(T-1548). The pure decision logic (VAD, barge-in, sentence splitting,
-partial clock) is unit-tested anywhere; mic/Whisper/SAPI need Windows.
+sentence through the **Kokoro neural voice**, and barges in: user speech
+while the agent is talking/acting pauses the loop and cancels TTS; a stop
+keyword ("stop", "cancel", "never mind") in a final transcript cancels the
+current action sequence. All voice events are text (`[voice] ...`) for the
+orchestrator (T-1548). The pure decision logic (VAD, barge-in, sentence
+splitting, partial clock) is unit-tested anywhere; mic/Whisper/Kokoro need
+Windows.
 
-Headless self-test (no mic needed — SAPI-synthesized speech through the
-real VAD+STT path, plus TTS cancel/recovery and barge-in checks):
+**Engine reuse (no rolled-own STT/TTS).** The STT, TTS and self-echo guard
+are the *same engines* the lab's max_headroom voice avatar already runs:
+`providers.stt_whisper.WhisperSTT` (local faster-whisper), `kokoro_onnx.Kokoro`
+neural TTS, and `core.echo.EchoGuard` (rejects the agent's own voice returning
+through the speakers so barge-in only fires on a real user). `voice/backend.py`
+locates the max_headroom checkout and loads them; it never synthesizes or
+recognizes on its own. Resolution order for the checkout root:
+`VoiceConfig.backend_path` → `ORBITAL_VOICE_BACKEND` env →
+`C:\Users\sgtke\code\max_headroom`. The heavy engines live in max_headroom's
+`agent\.venv`, so **run the voice stage under that interpreter** (it provides
+kokoro_onnx, pipecat, faster-whisper and the CUDA DLLs); orbital's own
+`requirements.txt` only carries sounddevice + faster-whisper for the mic path.
+Kokoro prefers CUDA (onnxruntime-gpu) and falls back to CPU; STT defaults to
+CPU int8 so it never starves the planner's VRAM budget.
 
-    python scripts/smoke_voice.py --self-test
+Silent self-test (no mic, **no audible output** — Kokoro-synthesized speech
+through the real VAD+STT path, plus sentence-TTS buffer/duration/energy
+checks, barge-in cancel/recovery, and WAV files for offline inspection):
 
-Live mode (speak into the mic; talk over the greeting to test barge-in,
-say "stop" to see the cancel event):
+    C:\Users\sgtke\code\max_headroom\agent\.venv\Scripts\python.exe scripts\smoke_voice.py --self-test
 
-    python scripts/smoke_voice.py --seconds 20
-
-Nothing is written to disk (zero retention).
+Exit code 0 = all checks passed. Synthesized WAVs are written to `--wav-dir`
+(default: a temp folder). Nothing is played through the speakers during
+development.
 
 ## Setup
 

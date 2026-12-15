@@ -10,9 +10,12 @@ windows-capture>=1.1 ; sys_platform == "win32"
 uiautomation>=2.0 ; sys_platform == "win32"
 pywin32 ; sys_platform == "win32"
 
-# Voice (Phase 1): mic capture + local streaming Whisper STT.
-# sounddevice is cross-platform but the mic lives on the Windows Cockpit PC;
-# faster-whisper pulls ctranslate2 (CPU int8 by default, no torch needed).
+# Voice (Phase 1): mic capture + local streaming Whisper STT. The STT/TTS
+# engines themselves are reused from the max_headroom voice avatar and live
+# in its agent\.venv (kokoro_onnx, pipecat, faster-whisper, onnxruntime) — run
+# the voice stage under that interpreter (see README "Voice smoke test").
+# orbital only needs sounddevice for the mic/output path and faster-whisper
+# for the local STT wrapper (CPU int8 by default, no torch needed).
 sounddevice ; sys_platform == "win32"
 faster-whisper>=1.0 ; sys_platform == "win32"
 
