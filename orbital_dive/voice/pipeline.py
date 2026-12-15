@@ -14,14 +14,19 @@ can drive:
 
 Audio path: MicCapture delivers 100 ms float32 blocks to ``_on_block``,
 which feeds EnergyVad. On speech onset the barge-in controller decides
-whether to pause/cancel; while active, PartialClock triggers re-transcribes
-of the growing utterance (partials); on offset, one final transcribe yields
-the instruction-bearing FinalTranscript (and StopKeyword when heard).
+whether to pause/cancel (gated by the self-echo guard so the agent's own
+voice returning through the speakers does not count as user speech); while
+active, PartialClock triggers re-transcribes of the growing utterance
+(partials); on offset, one final transcribe yields the instruction-bearing
+FinalTranscript (and StopKeyword when heard).
+
+STT and TTS reuse the max_headroom voice avatar's engines (local Whisper +
+Kokoro neural TTS) via voice/backend.py — no cloud, no rolled-own synthesis.
 
 All voice events go to registered sinks AND are available via the built-in
 VoiceContext for planner rendering. No audio is written to disk.
 
-Windows-only at runtime (mic, Whisper, SAPI); construction is platform-free
+Windows-only at runtime (mic, Whisper, Kokoro); construction is platform-free
 and start() raises off-Windows. The pure decision logic (VAD, barge-in,
 sentence splitting, partial clock) is unit-tested anywhere.
 """
@@ -57,8 +62,12 @@ class VoicePipeline:
         self.cfg = VoiceConfig.model_validate(cfg) if cfg is not None else VoiceConfig()
         self.mic = MicCapture(self.cfg.mic)
         self.vad = EnergyVad(self.cfg.vad, sample_rate=self.cfg.mic.sample_rate)
-        self.stt = StreamingStt(self.cfg.stt)
-        self.tts = SentenceTts(self.cfg.tts)
+        self.stt = StreamingStt(self.cfg.stt, backend_path=self.cfg.backend_path)
+        # The self-echo guard is loaded on start() (Windows); until then it is
+        # None and barge-in is ungated (fine for headless/feed_audio tests).
+        self._echo_guard = None
+        self.tts = SentenceTts(self.cfg.tts, backend_path=self.cfg.backend_path,
+                               echo_guard=None)
         self.activity = AgentActivity()
         self.barge_in = BargeInController(
             self.cfg.barge_in,
@@ -70,6 +79,11 @@ class VoicePipeline:
         self._lock = threading.Lock()
         self._clock = PartialClock(self.cfg.stt.partial_interval)
         self._started = False
+        # Echo-guard barge-in gating state: consecutive mic blocks the guard
+        # calls a different voice. ``_echo_required`` is read from the guard
+        # once loaded (it demands more evidence in a reverberant room).
+        self._user_run = 0
+        self._echo_required = 1
         self.mic.add_sink(self._on_block)
         self.tts.add_sink(self._on_sentence)
 
@@ -102,6 +116,12 @@ class VoicePipeline:
         if self._started:
             return
         self.stt.load()          # raises off-Windows / on missing model
+        if self.cfg.barge_in.echo_guard:
+            from . import backend
+            root = backend.resolve_backend_root(self.cfg.backend_path)
+            self._echo_guard = backend.load_echo_guard(root)
+            self.tts._echo_guard = self._echo_guard
+            self._echo_required = self._echo_guard.required_blocks
         self.tts.start()         # raises off-Windows
         self.mic.start()         # raises off-Windows
         self._started = True
@@ -147,11 +167,29 @@ class VoicePipeline:
     # -- audio path (mic worker thread) -------------------------------------
 
     def _on_block(self, block: AudioBlock) -> None:
+        # Self-echo gating: while the agent is talking, the mic may hear its
+        # own voice returning through the speakers. The echo guard (fed by the
+        # TTS playback path) classifies each block; only a run of blocks it
+        # calls a *different* voice may trigger barge-in. The guard is fed on
+        # every block so it keeps calibrating to the room. When no guard is
+        # loaded (headless/feed_audio), barge-in is ungated.
+        if self._echo_guard is not None:
+            level = float(np.sqrt(np.mean(np.square(block.samples)))) if block.samples.size else 0.0
+            if self._echo_guard.is_user_speech(block.samples, block.sample_rate,
+                                               level, when=block.timestamp):
+                self._user_run += 1
+            else:
+                self._user_run = 0
+            barge_ok = (not self.activity.talking) or self._user_run >= self._echo_required
+        else:
+            barge_ok = True
+
         transition = self.vad.feed(block.samples, block.timestamp)
         if transition is not None:
             if transition.kind == "start":
                 self._clock.reset()
-                self._emit_all(self.barge_in.on_speech_start(block.timestamp))
+                if barge_ok:
+                    self._emit_all(self.barge_in.on_speech_start(block.timestamp))
             else:  # end
                 self._finalize(block.timestamp)
         if self.vad.active:

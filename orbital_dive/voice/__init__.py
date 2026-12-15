@@ -5,13 +5,23 @@ Pipeline wiring: MicCapture -> EnergyVad -> StreamingStt (partials + final)
 output sentence-by-sentence; BargeInController pauses the loop on user
 speech and cancels actions on a stop keyword.
 
+STT and TTS reuse the max_headroom voice avatar's engines (local Whisper +
+Kokoro neural TTS) via voice/backend.py — no cloud STT, no rolled-own
+synthesis. A self-echo guard keeps the agent's own voice from triggering
+barge-in.
+
 Pure decision logic (VAD, events, barge-in, sentence splitting, partial
 clock) is platform-free and unit-tested anywhere. The hardware/model
-wrappers (mic, Whisper, SAPI) construct on any platform but start()/load()
+wrappers (mic, Whisper, Kokoro) construct on any platform but start()/load()
 require Windows — same convention as the capture stage.
 """
 
 from .barge import AgentActivity, BargeInController
+from .backend import (
+    DEFAULT_BACKEND_PATH,
+    ENV_BACKEND_PATH,
+    resolve_backend_root,
+)
 from .config import (
     BargeInConfig,
     MicConfig,
@@ -35,15 +45,17 @@ from .events import (
 from .mic import AudioBlock, MicCapture
 from .pipeline import VoicePipeline
 from .stt import PartialClock, StreamingStt, Transcript
-from .tts import SentenceTts, split_sentences
+from .tts import SentenceTts, resample, split_sentences
 from .vad import EnergyVad, VadTransition, block_rms
 
 __all__ = [
     "AgentActivity", "AudioBlock", "BargeIn", "BargeInConfig",
-    "BargeInController", "EnergyVad", "FinalTranscript", "MicCapture",
+    "BargeInController", "DEFAULT_BACKEND_PATH", "ENV_BACKEND_PATH",
+    "EnergyVad", "FinalTranscript", "MicCapture",
     "MicConfig", "PartialClock", "PartialTranscript", "SentenceTts",
     "SpeechEnd", "SpeechStart", "StopKeyword", "StreamingStt", "SttConfig",
     "Transcript", "TtsConfig", "VadConfig", "VadTransition", "VoiceConfig",
     "VoiceContext", "VoiceEvent", "VoiceEventSink", "VoicePipeline",
-    "block_rms", "find_stop_keyword", "split_sentences",
+    "block_rms", "find_stop_keyword", "resample", "resolve_backend_root",
+    "split_sentences",
 ]

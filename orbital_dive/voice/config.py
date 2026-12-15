@@ -4,9 +4,12 @@ Phase 1 latency polish. Defaults follow the design doc: local Whisper
 streaming (no cloud STT), sentence-level TTS so speech starts before the
 planner finishes, and barge-in that pauses the loop on user speech.
 
-The STT model runs on CPU int8 by default so it never starves the
-conversational model's VRAM budget; ``device="cuda"`` is available when
-the CUDA runtime libraries are present.
+The STT and TTS engines are reused from the max_headroom voice avatar on the
+Cockpit PC (Kokoro neural TTS + faster-whisper STT); ``backend_path`` points
+at that checkout. The STT model runs on CPU int8 by default so it never
+starves the conversational model's VRAM budget; ``device="cuda"`` is available
+when the CUDA runtime libraries are present. Kokoro likewise prefers CUDA via
+onnxruntime-gpu and falls back to CPU.
 """
 
 from pydantic import BaseModel, Field
@@ -37,11 +40,20 @@ class SttConfig(BaseModel):
 
 
 class TtsConfig(BaseModel):
-    voice: str | None = None         # SAPI voice name substring; None = default
-    rate: int = 0                    # -10..10
-    volume: int = 100                # 0..100
-    poll_ms: int = 50                # completion poll granularity (barge-in latency)
+    # Kokoro neural TTS (reused from max_headroom). ``voice`` is a Kokoro voice
+    # name (af_heart, am_michael, bf_emma, ...); ``speed`` is 0.5..2.0.
+    voice: str = "af_heart"
+    speed: float = 1.0
+    lang: str = "en-us"              # espeak-ng phonemizer locale
+    # Optional explicit model/voices files; None = the pipecat cache the avatar
+    # already populated (~/.cache/pipecat/kokoro-onnx).
+    model_path: str | None = None
+    voices_path: str | None = None
     sentence_enders: str = ".!?"     # flush buffered tokens on these
+    # Playback: sounddevice output device (None = default). ``silent`` skips
+    # playback entirely (synthesis only) for headless/silent testing.
+    output_device: int | str | None = None
+    silent: bool = False
 
 
 class BargeInConfig(BaseModel):
@@ -50,9 +62,15 @@ class BargeInConfig(BaseModel):
     )
     pause_on_speech: bool = True     # SpeechStart while agent active -> pause
     cancel_tts_on_barge_in: bool = True
+    # Self-echo guard (max_headroom core.echo): while the agent speaks, ignore
+    # mic blocks that are just its own voice returning through the speakers.
+    echo_guard: bool = True
 
 
 class VoiceConfig(BaseModel):
+    # max_headroom checkout root providing the Kokoro/Whisper/echo engines.
+    # None = $ORBITAL_VOICE_BACKEND, else the lab default path.
+    backend_path: str | None = None
     mic: MicConfig = MicConfig()
     vad: VadConfig = VadConfig()
     stt: SttConfig = SttConfig()

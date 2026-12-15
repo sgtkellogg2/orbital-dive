@@ -32,8 +32,12 @@ from orbital_dive.voice import (
     VoicePipeline,
     block_rms,
     find_stop_keyword,
+    resample,
+    resolve_backend_root,
     split_sentences,
 )
+from orbital_dive.voice import backend as voice_backend
+from orbital_dive.voice.config import TtsConfig
 
 
 def loud_block(n=1600, level=0.1):
@@ -466,3 +470,183 @@ def test_pipeline_set_activity():
     assert pipe.activity.busy
     pipe.set_agent_activity(talking=False)
     assert pipe.activity.acting and not pipe.activity.talking
+
+
+# -- backend resolution (max_headroom reuse) ----------------------------------------
+
+
+def test_resolve_backend_root_explicit(tmp_path):
+    (tmp_path / "providers").mkdir()
+    (tmp_path / "core").mkdir()
+    root = resolve_backend_root(str(tmp_path))
+    assert root == tmp_path
+
+
+def test_resolve_backend_root_missing_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="max_headroom"):
+        resolve_backend_root(str(tmp_path))
+
+
+def test_resolve_backend_root_env_override(tmp_path, monkeypatch):
+    (tmp_path / "providers").mkdir()
+    (tmp_path / "core").mkdir()
+    monkeypatch.setenv(voice_backend.ENV_BACKEND_PATH, str(tmp_path))
+    assert resolve_backend_root(None) == tmp_path
+
+
+def test_resolve_backend_root_default_is_lab_path(monkeypatch):
+    monkeypatch.delenv(voice_backend.ENV_BACKEND_PATH, raising=False)
+    # Default points at the lab checkout; resolution only validates shape, so
+    # assert the constant rather than requiring the path to exist on this box.
+    assert voice_backend.DEFAULT_BACKEND_PATH.endswith("max_headroom")
+
+
+def test_backend_load_requires_windows(tmp_path):
+    (tmp_path / "providers").mkdir()
+    (tmp_path / "core").mkdir()
+    if sys.platform == "win32":
+        pytest.skip("Windows engine load is covered by the smoke script")
+    with pytest.raises(RuntimeError, match="Windows"):
+        voice_backend.load_kokoro(tmp_path, voice="af_heart", speed=1.0)
+    with pytest.raises(RuntimeError, match="Windows"):
+        voice_backend.load_whisper(tmp_path, model="tiny", device="cpu", language="en")
+    with pytest.raises(RuntimeError, match="Windows"):
+        voice_backend.load_echo_guard(tmp_path)
+
+
+# -- Kokoro TTS config + resample ----------------------------------------------------
+
+
+def test_tts_config_kokoro_defaults():
+    cfg = TtsConfig()
+    assert cfg.voice == "af_heart"
+    assert cfg.speed == 1.0
+    assert cfg.lang == "en-us"
+    assert cfg.silent is False
+
+
+def test_tts_config_silent_and_nested_override():
+    cfg = VoiceConfig(tts={"silent": True, "voice": "am_michael"})
+    assert cfg.tts.silent is True
+    assert cfg.tts.voice == "am_michael"
+    assert cfg.tts.speed == 1.0          # untouched
+
+
+def test_resample_identity_and_length():
+    a = np.linspace(-1, 1, 2400, dtype=np.float32)
+    assert resample(a, 24000, 24000) is a or np.array_equal(resample(a, 24000, 24000), a)
+    out = resample(a, 24000, 16000)
+    assert out.size == 1600
+    assert out.dtype == np.float32
+    # endpoints preserved (linear interp, endpoint=False keeps first sample)
+    assert out[0] == pytest.approx(a[0], abs=1e-6)
+
+
+def test_resample_empty():
+    assert resample(np.zeros(0, dtype=np.float32), 24000, 16000).size == 0
+
+
+def test_tts_silent_construct_no_backend():
+    # Construction is platform-free and does not touch the backend.
+    tts = SentenceTts(TtsConfig(silent=True))
+    assert not tts.running
+    assert tts.last_audio is None
+
+
+# -- echo-guard barge-in gating (fake guard, no Windows) ------------------------------
+
+
+class FakeEchoGuard:
+    """Stands in for max_headroom core.echo.EchoGuard in headless tests."""
+
+    def __init__(self, user_blocks: set[int], required: int = 2):
+        self.user_blocks = user_blocks   # call indices that are a real voice
+        self.required_blocks = required
+        self.reset_calls = 0
+        self._calls = 0
+
+    def is_user_speech(self, samples, sr, level, when=None):
+        idx = self._calls
+        self._calls += 1
+        return idx in self.user_blocks
+
+    def note_output(self, *a, **k):
+        pass
+
+    def reset(self):
+        self.reset_calls += 1
+
+
+def _feed_blocks(pipe, n, level=0.1):
+    from orbital_dive.voice.mic import AudioBlock
+    for i in range(n):
+        pipe._on_block(AudioBlock(samples=loud_block(level=level),
+                                  timestamp=i * 0.1, sample_rate=16000))
+
+
+class FakeStt:
+    """Headless stand-in for StreamingStt (no Windows/model load)."""
+
+    def transcribe(self, audio, *, is_final=False, timestamp=None):
+        from orbital_dive.voice.stt import Transcript
+        return Transcript(text="", timestamp=timestamp or 0.0,
+                          duration=audio.size / 16000, is_final=is_final)
+
+    def load(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _gating_pipe(user_blocks, required=2, talking=True):
+    # Default onset_blocks=2: VAD onset lands on the 2nd loud block, by which
+    # time the echo guard has judged two blocks (matching required_blocks=2).
+    pipe = VoicePipeline()
+    pipe.stt = FakeStt()                       # avoid real model load on finalize
+    pipe._echo_guard = FakeEchoGuard(user_blocks=user_blocks, required=required)
+    pipe._echo_required = required
+    pipe.set_agent_activity(talking=talking)
+    return pipe
+
+
+def test_barge_in_gated_by_echo_guard_self_echo():
+    # Agent talking; every mic block is self-echo (guard says not user).
+    pipe = _gating_pipe(user_blocks=set(), required=2, talking=True)
+    seen = []
+    pipe.add_event_sink(seen.append)
+    _feed_blocks(pipe, 6)
+    assert not any(isinstance(e, BargeIn) for e in seen)
+    assert pipe.barge_in.barge_ins == 0
+
+
+def test_barge_in_passes_when_guard_hears_user():
+    # Agent talking; guard calls blocks 0.. a different voice. The run reaches
+    # the required count by VAD onset (block 1) -> barge-in fires.
+    pipe = _gating_pipe(user_blocks={0, 1, 2, 3, 4, 5}, required=2, talking=True)
+    seen = []
+    pipe.add_event_sink(seen.append)
+    _feed_blocks(pipe, 6)
+    assert any(isinstance(e, BargeIn) for e in seen)
+    assert pipe.barge_in.barge_ins == 1
+
+
+def test_barge_in_ungated_when_agent_idle():
+    # Guard present but agent not talking: onset always passes (no gating).
+    pipe = _gating_pipe(user_blocks=set(), required=2, talking=False)
+    seen = []
+    pipe.add_event_sink(seen.append)
+    _feed_blocks(pipe, 3)
+    assert any(isinstance(e, SpeechStart) for e in seen)
+
+
+def test_barge_in_ungated_without_guard():
+    # No guard loaded (headless): onset passes even while talking.
+    pipe = VoicePipeline(VoiceConfig(vad={"onset_blocks": 1}))
+    pipe.stt = FakeStt()
+    assert pipe._echo_guard is None
+    pipe.set_agent_activity(talking=True)
+    seen = []
+    pipe.add_event_sink(seen.append)
+    _feed_blocks(pipe, 3)
+    assert any(isinstance(e, BargeIn) for e in seen)
