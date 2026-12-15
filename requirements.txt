@@ -13,5 +13,8 @@ pywin32 ; sys_platform == "win32"
 # OCR fallback for the pixel path
 pytesseract
 
+# CDP browser backend (WebSocket transport)
+websocket-client
+
 # Dev / tests
 pytest

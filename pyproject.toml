@@ -19,6 +19,7 @@ dependencies = [
     "uiautomation>=2.0; sys_platform == 'win32'",
     "pywin32; sys_platform == 'win32'",
     "pytesseract",
+    "websocket-client",
 ]
 
 [project.optional-dependencies]
