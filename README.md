@@ -35,6 +35,8 @@ two-PC architecture, builder notes, resolution/frame-rate strategy).
                    teaching circles, action captions, preview bubbles
       planner/     text-only planner client (Strata over the network)
       safety/      dangerous-action gate, user-input priority hook, guard scoring
+      loop/        closed loop: perception -> planner -> executor -> re-observe,
+                   planner context, budgets, emergency stop, JSONL session log
       voice/       mic capture + VAD, streaming Whisper STT partials,
                    sentence-level Kokoro neural TTS, barge-in / stop-keyword
                    events (engines reused from the max_headroom voice avatar)
@@ -197,6 +199,46 @@ The demo simulates agent steps (nothing is injected into your apps).
 During the preview countdown, type or move the mouse to cancel; during
 the final long action, press Ctrl+Alt+K to kill it. The overlay shows
 captions and the preview bubble throughout.
+
+## Closed loop (the MVP demo)
+
+The closed loop (`orbital_dive/loop/`) wires the stages end to end:
+screen-delta events + perception summaries + voice events feed a rolling
+text-only **planner context**; the **StrataPlanner** answers with
+structured steps; each step passes the **safety gate** inside the
+**reflex executor** (UIA > CDP > pixels); the loop **re-observes** to
+verify the effect, then plans the next turn. Only text ever reaches the
+planner or the log — no pixels, no audio.
+
+Budgets and control (`config.LoopConfig`):
+
+- `steps_per_turn` and `turn_wall_seconds` cap each turn; both are
+  checked *between* micro-steps, so a cut never interrupts an action
+  mid-flight.
+- **Emergency stop** (`EmergencyStop`) is sticky and cancels mid-loop
+  from any thread; it is chained into the executor's cancel, the global
+  Ctrl+Alt+K kill hotkey and the voice stop keyword. Once fired, the loop
+  never acts again until an explicit `reset()`.
+- Every stage is appended to a **JSONL session log**
+  (`sessions/session-<stamp>-<id>.jsonl`, git-ignored): instruction,
+  perception, planner context/plan, each step's result, re-observation,
+  budget cuts, cancels and the stop reason — flushed per record so a kill
+  mid-turn still leaves a replayable log. `read_session()` /
+  `replay_summary()` load it back for debugging.
+
+To see the whole loop live on Windows:
+
+    python scripts/smoke_loop.py                 # scratch headless Chrome
+    python scripts/smoke_loop.py --dry-run       # no input at all
+    python scripts/smoke_loop.py --planner-url http://192.168.1.212:8080/v1
+
+The smoke starts its own scratch headless Chrome (throwaway profile,
+terminated afterwards), runs a real type -> click -> verify turn through
+CDP with a scripted local mock planner (or the lab Strata via
+`--planner-url`), then checks both budgets, a mid-plan emergency stop,
+the gate's confirmation queue + reject, and JSONL replay. Exit code 0 =
+every check passed. The loop's decision logic (context, budgets, stop,
+log, voice intake) is unit-tested anywhere with fakes — no Windows APIs.
 
 ## Setup
 

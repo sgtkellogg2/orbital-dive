@@ -23,3 +23,7 @@ venv/
 captures/
 frames/
 *.log
+
+# Closed-loop session logs (text-only JSONL, local replay/debugging)
+sessions/
+*.jsonl
