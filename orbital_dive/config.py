@@ -25,6 +25,11 @@ class PlannerConfig(BaseModel):
     endpoint: str = "http://192.168.1.212:8080/v1"  # Strata
     model: str = "planner"
     reasoning: bool = False          # control turns stay near-instant
+    timeout: float = 30.0            # seconds per request (connect/read/write/pool)
+    max_retries: int = 2             # retries for transient failures (5xx/429/network)
+    retry_backoff: float = 0.5       # base seconds, doubles per attempt
+    max_tokens: int = 1024
+    temperature: float = 0.2
 
 
 class SafetyConfig(BaseModel):

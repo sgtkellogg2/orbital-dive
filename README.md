@@ -83,6 +83,18 @@ On WSL (development only; Windows-only deps are skipped by platform markers):
     source .venv/bin/activate
     pip install -r requirements.txt
 
+## Planner smoke test
+
+The planner client (`orbital_dive/planner/strata_client.py`) talks to the
+Strata LLM over an OpenAI-compatible chat/completions endpoint — text only,
+streaming tokens, structured action steps parsed with pydantic, reasoning
+off by default for control turns. To smoke it against any local server:
+
+    python scripts/smoke_planner.py --base-url http://192.168.1.212:8080/v1 --model planner
+
+Checks /models reachability, a control turn, token streaming, and structured
+action output. Unit tests (`pytest`) run anywhere with no network at all.
+
 ## License
 
 GPL-3.0-or-later (free, open source).
