@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orbital_dive.capture import DeltaContext, DesktopCapture, DiffDetector, FrameBuffer
 from orbital_dive.config import load_settings
-from orbital_dive.perception import CropReader, CropRequest, ScreenSummarizer
+from orbital_dive.perception import CropReader, CropRequest, ScreenSummarizer, VisionError
 
 
 def main() -> int:
@@ -122,12 +122,16 @@ def main() -> int:
         else:
             small = buf.latest_downscaled()
             t0 = time.monotonic()
-            text = summarizer.summarize(small, force=True)
-            dt = time.monotonic() - t0
-            if text:
-                print(f"[2/3] pre-decision summary OK in {dt:.2f}s: {text[:160]!r}")
-            else:
-                print("[2/3] FAIL: empty summary")
+            try:
+                text = summarizer.summarize(small, force=True)
+                dt = time.monotonic() - t0
+                if text:
+                    print(f"[2/3] pre-decision summary OK in {dt:.2f}s: {text[:160]!r}")
+                else:
+                    print("[2/3] FAIL: empty summary")
+                    failures += 1
+            except VisionError as exc:
+                print(f"[2/3] FAIL: pre-decision summary: {exc}")
                 failures += 1
 
         # -- check 3: native crop OCR ----------------------------------------

@@ -220,7 +220,8 @@ class ScreenSummarizer:
         try:
             text = self.query(frame, prompt)
         except VisionError:
-            logger.exception("screen summary failed; keeping previous summary")
+            logger.warning("screen summary failed; keeping previous summary",
+                           exc_info=True)
             return self._last_summary
         with self._lock:
             self._last_summary = text

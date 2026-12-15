@@ -155,5 +155,6 @@ class CropReader:
         try:
             return self.summarizer.query(crop, request.question)
         except VisionError:
-            logger.exception("VLM crop read failed; falling back to OCR")
+            logger.warning("VLM crop read failed; falling back to OCR",
+                           exc_info=True)
             return self._ocr_image(frame_to_pil(crop))
