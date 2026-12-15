@@ -137,11 +137,21 @@ class _WindowsBackend:
         self.frame_interval = 1.0 / max(fps, 1.0)
         self.stop = stop
         self.hwnd = None
+        # GDI state defaults so _cleanup is safe if init failed partway.
+        self.screen_dc = None
+        self.mem_dc = None
+        self.dib = None
+        self.bits = None
+        self.old_bmp = None
+        self.font_caption = None
+        self.font_label = None
+        self.font_preview = None
 
     # -- win32 plumbing ----------------------------------------------------
 
     def run(self) -> None:
         import ctypes
+        import ctypes.wintypes
 
         import win32api
         import win32con
@@ -192,14 +202,54 @@ class _WindowsBackend:
 
         wc = win32gui.WNDCLASS()
         wc.lpszClassName = "OrbitalDiveOverlayClass"
-        wc.lpfnWndProc = {win32gui.WM_DESTROY: lambda *a: 0}
+        wc.lpfnWndProc = win32gui.DefWindowProc
         wc.hCursor = 0  # never show a system cursor over the overlay
-        return win32gui.RegisterClass(wc)
+        try:
+            return win32gui.RegisterClass(wc)
+        except win32gui.error:
+            # Class already registered by a previous layer in this process.
+            return wc.lpszClassName
 
     def _init_gdi(self) -> None:
         ctypes = self._ctypes
         gdi = ctypes.windll.gdi32
         user = ctypes.windll.user32
+
+        # Explicit 64-bit-safe signatures: default ctypes restype is c_int,
+        # which truncates HDC/HGDIOBJ handles on Win64.
+        gdi.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+        gdi.CreateCompatibleDC.restype = ctypes.c_void_p
+        gdi.CreateDIBSection.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint]
+        gdi.CreateDIBSection.restype = ctypes.c_void_p
+        gdi.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi.SelectObject.restype = ctypes.c_void_p
+        gdi.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi.DeleteDC.argtypes = [ctypes.c_void_p]
+        gdi.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        gdi.CreatePen.restype = ctypes.c_void_p
+        gdi.CreateSolidBrush.argtypes = [ctypes.c_uint]
+        gdi.CreateSolidBrush.restype = ctypes.c_void_p
+        gdi.CreateFontW.restype = ctypes.c_void_p
+        gdi.MoveToEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_void_p]
+        gdi.LineTo.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        gdi.Polygon.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        gdi.RoundRect.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 6
+        gdi.SetTextColor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        gdi.SetBkMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        gdi.TextOutW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_wchar_p, ctypes.c_int]
+        gdi.GetTextExtentPoint32W.argtypes = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p]
+        user.GetDC.argtypes = [ctypes.c_void_p]
+        user.GetDC.restype = ctypes.c_void_p
+        user.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user.UpdateLayeredWindow.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+            ctypes.c_uint]
 
         self.screen_dc = user.GetDC(0)
         self.mem_dc = gdi.CreateCompatibleDC(self.screen_dc)
@@ -225,6 +275,8 @@ class _WindowsBackend:
         bits = ctypes.c_void_p()
         self.dib = gdi.CreateDIBSection(
             self.mem_dc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not self.dib or not bits.value:
+            raise OSError("CreateDIBSection failed for overlay surface")
         self.bits = bits.value
         self.old_bmp = gdi.SelectObject(self.mem_dc, self.dib)
         self.row_bytes = self.width * 4
@@ -482,9 +534,11 @@ class _WindowsBackend:
         gdi = self._ctypes.windll.gdi32
         user = self._ctypes.windll.user32
         for font in (self.font_caption, self.font_label, self.font_preview):
-            gdi.DeleteObject(font)
+            if font:
+                gdi.DeleteObject(font)
         if self.mem_dc:
-            gdi.SelectObject(self.mem_dc, self.old_bmp)
+            if self.old_bmp:
+                gdi.SelectObject(self.mem_dc, self.old_bmp)
             gdi.DeleteDC(self.mem_dc)
         if self.dib:
             gdi.DeleteObject(self.dib)

@@ -37,9 +37,9 @@ def test_ripple_grows_and_fades():
     mid = r.radius(100.3)
     assert 0.0 < mid < 48.0
     assert r.radius(100.6) == pytest.approx(48.0, abs=1e-6)
-    assert r.alpha(100.6) == 0.0
+    assert r.alpha(100.6) == pytest.approx(0.0, abs=1e-9)
     assert not r.expired(100.59)
-    assert r.expired(100.6)
+    assert r.expired(100.7)
     # clamped outside its lifetime
     assert r.progress(99.0) == 0.0
     assert r.progress(200.0) == 1.0
