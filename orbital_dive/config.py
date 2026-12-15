@@ -2,10 +2,13 @@
 
 Values follow the design doc: capture native, feed downscaled, gate the
 VLM on change, keep the 2B vision model inside a 2-4 GB VRAM budget so it
-never starves the conversational model.
+never starves the conversational model. Voice (Phase 1) defaults live in
+voice/config.py and are attached here so load_settings() returns one object.
 """
 
 from pydantic import BaseModel
+
+from .voice.config import VoiceConfig
 
 
 class CaptureConfig(BaseModel):
@@ -42,6 +45,7 @@ class Settings(BaseModel):
     vision: VisionConfig = VisionConfig()
     planner: PlannerConfig = PlannerConfig()
     safety: SafetyConfig = SafetyConfig()
+    voice: VoiceConfig = VoiceConfig()
 
 
 def load_settings() -> Settings:
