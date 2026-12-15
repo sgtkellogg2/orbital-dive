@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orbital-dive"
+version = "0.1.0"
+description = "Local, open-source Skydive-style computer-use agent: continuous perception-action loop with a text-only LLM planner."
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pillow",
+    "opencv-python",
+    "httpx",
+    "pydantic",
+    "windows-capture>=1.1; sys_platform == 'win32'",
+    "uiautomation>=2.0; sys_platform == 'win32'",
+    "pywin32; sys_platform == 'win32'",
+    "pytesseract",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["orbital_dive*"]

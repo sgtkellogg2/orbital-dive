@@ -1,0 +1,17 @@
+# Core (any platform)
+numpy
+pillow
+opencv-python
+httpx
+pydantic
+
+# Windows runtime only (capture, UIA, SendInput)
+windows-capture>=1.1 ; sys_platform == "win32"
+uiautomation>=2.0 ; sys_platform == "win32"
+pywin32 ; sys_platform == "win32"
+
+# OCR fallback for the pixel path
+pytesseract
+
+# Dev / tests
+pytest

@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Environments and secrets (secrets never live in this repo)
+.env
+*.key
+*.pem
+
+# Tooling / editor
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.vscode/
+.idea/
+
+# Local captures and buffers (zero-retention rule: nothing on disk)
+captures/
+frames/
+*.log

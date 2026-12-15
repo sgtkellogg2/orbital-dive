@@ -1,3 +1,81 @@
 # Orbital Dive
 
-A free, open source project.
+A local, free, open-source computer-use agent in the spirit of OpenAI Skydive:
+a continuous perception-action loop on top of an LLM planner, built to run on
+the two-PC home lab (Cockpit PC + Strata).
+
+The stack in one line: **planner (LLM, text-only) + perception (desktop capture
+→ small vision model → text events) + reflex executor (UIA / CDP / SendInput)
++ overlay (visible agent cursor, captions, previews) + safety gate**, all local.
+
+Design source: "OpenAI Skydive - Feature Summary" Google Doc (gap analysis,
+two-PC architecture, builder notes, resolution/frame-rate strategy).
+
+## What makes it fast
+
+1. Continuous desktop video feed instead of a screenshot loop.
+2. Speech handled as streaming partials, not a full transcription cascade.
+3. Two-tier action: a fast reflex executor under a slow LLM planner.
+4. An overlay layer so the human always sees what the agent is doing.
+
+## Control surface hierarchy
+
+1. UIA accessibility tree for native Windows apps.
+2. DOM + CDP for browsers.
+3. Pixels last: vision model + OCR + template matching, then SendInput by coordinate.
+
+## Repository layout
+
+    orbital_dive/
+      capture/     desktop capture stage, rolling frame buffer,
+                   diff detector / screen-delta event emitter
+      perception/  small-VLM screen summarizer, native-resolution crop reader
+      executor/    reflex executor: UIA backend, CDP backend, SendInput fallback
+      overlay/     transparent always-on-top layer: agent cursor, ripples,
+                   teaching circles, action captions, preview bubbles
+      planner/     text-only planner client (Strata over the network)
+      safety/      dangerous-action gate, user-input priority hook, guard scoring
+      config.py    frame rates, model endpoints, VRAM budget knobs
+    tests/         smoke tests that run anywhere (no Windows APIs required)
+    scripts/       setup helpers
+
+## Runtime notes
+
+- UIA, SendInput and Windows Graphics Capture must run on Windows itself,
+  NOT inside WSL. WSL is for development and tests only.
+- Capture at native 4K, feed the vision model a downscaled frame (1080p or
+  720p), and pull native-resolution crops for small text.
+- Gate the VLM, not the capture: cheap pixel-diff on every frame, VLM only on
+  change or right before a decision.
+
+## Roadmap (from the design doc)
+
+- Phase 1: latency polish — streaming STT partials, sentence-level TTS, barge-in.
+- Phase 2: perception — Windows Graphics Capture stage, frame buffer,
+  screen-delta events into planner context.
+- Phase 3: execution — OS-level input layer, visible agent cursor, UIA element
+  lookup; keep CDP for browsers.
+- Phase 4: overlay — transparent fullscreen layer, annotations, teaching
+  circles, action captions.
+- Phase 5: control and safety — input-priority hooks, dangerous-action gate,
+  guard model.
+- Phase 6: evaluation — OSWorld-style task harness, measure, tune speed tiers.
+
+Integrations: Google Workspace, media, tickets and A2A stay as the action
+surface; social/messaging apps are out of scope.
+
+## Setup
+
+On Windows (the real runtime):
+
+    powershell -File scripts/setup.ps1
+
+On WSL (development only; Windows-only deps are skipped by platform markers):
+
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -r requirements.txt
+
+## License
+
+GPL-3.0-or-later (free, open source).

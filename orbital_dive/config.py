@@ -1,0 +1,44 @@
+"""Central knobs: frame rates, resolutions, model endpoints, budgets.
+
+Values follow the design doc: capture native, feed downscaled, gate the
+VLM on change, keep the 2B vision model inside a 2-4 GB VRAM budget so it
+never starves the conversational model.
+"""
+
+from pydantic import BaseModel
+
+
+class CaptureConfig(BaseModel):
+    fps: float = 5.0                 # 2-10 fps rolling capture
+    native_seconds_kept: float = 2.0 # native frames kept for crops
+    downscaled_size: tuple[int, int] = (1920, 1080)  # feed size for the VLM
+    diff_threshold: float = 0.02     # fraction of changed pixels = an event
+
+
+class VisionConfig(BaseModel):
+    endpoint: str = "http://192.168.1.212:8080/v1"  # local model server
+    model: str = "2b-vision"
+    max_hz: float = 2.0              # real VLM inference budget
+
+
+class PlannerConfig(BaseModel):
+    endpoint: str = "http://192.168.1.212:8080/v1"  # Strata
+    model: str = "planner"
+    reasoning: bool = False          # control turns stay near-instant
+
+
+class SafetyConfig(BaseModel):
+    gate_pause_seconds: float = 3.0  # preview time before irreversible actions
+    cancel_between_micro_actions: bool = True
+
+
+class Settings(BaseModel):
+    capture: CaptureConfig = CaptureConfig()
+    vision: VisionConfig = VisionConfig()
+    planner: PlannerConfig = PlannerConfig()
+    safety: SafetyConfig = SafetyConfig()
+
+
+def load_settings() -> Settings:
+    """Load settings; env-var overrides come later (Phase 2)."""
+    return Settings()
