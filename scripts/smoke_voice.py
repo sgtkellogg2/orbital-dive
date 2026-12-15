@@ -20,6 +20,8 @@ the real VAD -> streaming STT path (no microphone), and checks:
   4. Sentence-level TTS synthesizes each sentence (silent) and barge-in cancel
      drops the queue; recovery speaks again after cancel.
   5. Barge-in while the agent is talking pauses the loop and cancels TTS.
+  6. The real self-echo guard rejects the agent's own audio played back into
+     the mic, but detects a distinct user voice (silent buffer comparison).
 
 WAV files for the synthesized sentences are written to --wav-dir (default: a
 temp folder) so they can be inspected offline. Exit code 0 = all checks passed.
@@ -168,6 +170,49 @@ def self_test(model: str, wav_dir: Path) -> int:
         print("FAIL: speech during TTS did not trigger barge-in"); ok = False
     if not stops2:
         print("FAIL: stop keyword during barge-in not detected"); ok = False
+
+    # 6: real self-echo guard (silent). Feed Kokoro output to the guard and
+    # check the mic hearing that SAME audio back is rejected as self-echo,
+    # while a DIFFERENT sentence is detected as a user voice. This is the
+    # acoustic heart of barge-in: no playback, pure buffer comparison.
+    from orbital_dive.voice import backend
+    root = backend.resolve_backend_root(cfg.backend_path)
+    guard = backend.load_echo_guard(root)
+    echo_a, sr_a = synth_speech(pipe, "The quick brown fox jumps over the lazy dog near the river bank.")
+    echo_b, sr_b = synth_speech(pipe, "Please open the browser and search for weather in Boston today.")
+    write_wav(wav_dir / "echo_self.wav", echo_a, sr_a)
+    write_wav(wav_dir / "echo_user.wav", echo_b, sr_b)
+    out_blk = max(1, int(sr_a * 0.05))
+    mic_blk = max(1, int(16000 * 0.05))
+    a16 = resample(echo_a, sr_a, 16000)
+    b16 = resample(echo_b, sr_b, 16000)
+    t = 0.0
+    echo_called = 0
+    n_out = echo_a.size // out_blk
+    for i in range(n_out):
+        out = echo_a[i * out_blk:(i + 1) * out_blk]
+        lvl = float(np.sqrt(np.mean(np.square(out))))
+        guard.note_output(out, sr_a, lvl, when=t)
+        mic = a16[i * mic_blk:(i + 1) * mic_blk]
+        mlvl = float(np.sqrt(np.mean(np.square(mic)))) if mic.size else 0.0
+        if guard.is_user_speech(mic, 16000, mlvl, when=t):
+            echo_called += 1
+        t += 0.05
+    user_called = 0
+    n_user = min(20, b16.size // mic_blk)
+    for i in range(n_user):
+        mic = b16[i * mic_blk:(i + 1) * mic_blk]
+        mlvl = float(np.sqrt(np.mean(np.square(mic))))
+        if guard.is_user_speech(mic, 16000, mlvl, when=t):
+            user_called += 1
+        t += 0.05
+    print(f"  echo-guard: self-echo called-user={echo_called}/{n_out} "
+          f"distinct-voice called-user={user_called}/{n_user} "
+          f"(required_blocks={guard.required_blocks})")
+    if echo_called > 0:
+        print("FAIL: echo guard mistook self-echo for a user voice"); ok = False
+    if user_called == 0:
+        print("FAIL: echo guard did not detect a distinct user voice"); ok = False
 
     pipe.tts.stop()
     pipe.stop()
