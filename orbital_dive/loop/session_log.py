@@ -127,6 +127,7 @@ def replay_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     counts: dict[str, int] = {}
     steps_ok = steps_failed = 0
     stop_reason = ""
+    end_reason = ""
     for rec in records:
         event = rec.get("event", "?")
         counts[event] = counts.get(event, 0) + 1
@@ -135,7 +136,10 @@ def replay_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
                 steps_ok += 1
             else:
                 steps_failed += 1
-        if event in ("emergency_stop", "turn_end", "session_end"):
+        if event == "emergency_stop":
             stop_reason = rec.get("reason", stop_reason)
+        if event in ("turn_end", "session_end"):
+            end_reason = rec.get("reason", end_reason)
     return {"events": counts, "steps_ok": steps_ok,
-            "steps_failed": steps_failed, "last_reason": stop_reason}
+            "steps_failed": steps_failed,
+            "last_reason": stop_reason or end_reason}
