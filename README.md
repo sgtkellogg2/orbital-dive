@@ -232,6 +232,10 @@ To see the whole loop live on Windows:
     python scripts/smoke_loop.py --dry-run       # no input at all
     python scripts/smoke_loop.py --planner-url http://192.168.1.212:8080/v1
 
+If the Strata endpoint requires an API key, set `ORBITAL_PLANNER_API_KEY`
+in the environment first (see "Planner API key" below) — the smoke reads
+it from there and sends it as the auth header on every planner call.
+
 The smoke starts its own scratch headless Chrome (throwaway profile,
 terminated afterwards), runs a real type -> click -> verify turn through
 CDP with a scripted local mock planner (or the lab Strata via
@@ -263,6 +267,28 @@ off by default for control turns. To smoke it against any local server:
 
 Checks /models reachability, a control turn, token streaming, and structured
 action output. Unit tests (`pytest`) run anywhere with no network at all.
+
+### Planner API key (auth against the real Strata endpoint)
+
+The lab Strata endpoint requires an API key (`authentication_error` without
+one). Supply it through the environment — **never** commit it, paste it into
+files, pass it as a CLI flag or echo it:
+
+    export ORBITAL_PLANNER_API_KEY=...        # bash / WSL
+    $env:ORBITAL_PLANNER_API_KEY = "..."      # PowerShell (Cockpit PC)
+
+Resolution order: `ORBITAL_PLANNER_API_KEY` env (applied by
+`config.load_settings()`, wins over config) → `PlannerConfig.api_key`
+(config value) → none (no auth header, for open local servers). The key is
+a pydantic `SecretStr`: it stays out of reprs, dumps and logs, and is sent
+only as `Authorization: Bearer <key>` on every planner request — including
+the `/models` health check. Both `scripts/smoke_planner.py` and
+`scripts/smoke_loop.py --planner-url ...` read the env var automatically;
+with a key configured the closed loop authenticates against the real
+Strata endpoint:
+
+    python scripts/smoke_planner.py --base-url http://192.168.1.212:8080/v1
+    python scripts/smoke_loop.py --planner-url http://192.168.1.212:8080/v1
 
 ## License
 

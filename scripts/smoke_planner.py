@@ -6,6 +6,12 @@ OpenAI-compatible server, e.g. on the Cockpit PC:
     python scripts/smoke_planner.py --base-url http://192.168.1.212:8080/v1
     python scripts/smoke_planner.py --base-url http://localhost:8080/v1 --model planner
 
+If the endpoint requires an API key, export it first (the key is read from
+the environment only — never passed on the command line, logged or echoed):
+
+    export ORBITAL_PLANNER_API_KEY=...        # bash / WSL
+    $env:ORBITAL_PLANNER_API_KEY = "..."      # PowerShell
+
 Checks, in order: /models reachability, a non-streaming control turn
 (reasoning off), token streaming, and structured action output parsed
 into reflex-executor subgoals. Exit code 0 = all checks passed.
@@ -14,13 +20,16 @@ into reflex-executor subgoals. Exit code 0 = all checks passed.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orbital_dive.config import PlannerConfig
+from pydantic import SecretStr
+
+from orbital_dive.config import ENV_PLANNER_API_KEY, PlannerConfig
 from orbital_dive.planner.strata_client import PlannerError, StrataPlanner
 
 CONTEXT = (
@@ -40,15 +49,23 @@ def main() -> int:
                         help="allow reasoning (default: off for control turns)")
     args = parser.parse_args()
 
+    # API key from the environment only (never a CLI flag: argv is visible
+    # in process listings and shell history). Blank values count as unset.
+    api_key = os.environ.get(ENV_PLANNER_API_KEY, "").strip() or None
     cfg = PlannerConfig(endpoint=args.base_url, model=args.model,
-                        timeout=args.timeout, reasoning=args.reasoning)
+                        timeout=args.timeout, reasoning=args.reasoning,
+                        api_key=SecretStr(api_key) if api_key else None)
     failures = 0
     with StrataPlanner(cfg) as planner:
-        print(f"[1/4] health: GET {args.base_url}/models")
+        print(f"[1/4] health: GET {args.base_url}/models"
+              + (" (API key configured)" if api_key else ""))
         if planner.health():
             print("      OK")
         else:
             print("      FAIL: endpoint not reachable")
+            if not api_key:
+                print(f"      hint: if the server requires auth, set "
+                      f"{ENV_PLANNER_API_KEY} in the environment and re-run")
             return 1
 
         print("[2/4] decide (non-streaming, reasoning "

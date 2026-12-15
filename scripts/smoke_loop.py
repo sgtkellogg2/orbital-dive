@@ -7,6 +7,12 @@ Run on the Cockpit PC, NOT inside WSL:
     python scripts/smoke_loop.py --planner-url http://192.168.1.212:8080/v1
     python scripts/smoke_loop.py --keep-session   # keep the JSONL log
 
+If --planner-url points at a server that requires an API key, export it
+first (read from the environment only — never a CLI flag, never logged):
+
+    $env:ORBITAL_PLANNER_API_KEY = "..."          # PowerShell
+    export ORBITAL_PLANNER_API_KEY=...            # bash / WSL
+
 What it does, in order:
 
   1. Starts a scratch headless Chrome with CDP on a free port and loads a
@@ -45,7 +51,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orbital_dive.config import LoopConfig, PlannerConfig, Settings
+from pydantic import SecretStr
+
+from orbital_dive.config import ENV_PLANNER_API_KEY, LoopConfig, PlannerConfig, Settings
 from orbital_dive.executor import CDPEndpoint, ReflexExecutor, Subgoal, list_targets
 from orbital_dive.loop import (
     ClosedLoop,
@@ -59,6 +67,11 @@ from orbital_dive.safety.gate import DangerousActionGate
 from orbital_dive.safety.input_priority import InputPriorityHook
 
 FAILURES: list[str] = []
+
+# Placeholder endpoint used when no --planner-url is given: the main flow
+# swaps in a scripted local mock for it. An explicit --planner-url (even
+# on 127.0.0.1) is always used as-is, so auth-gated local servers work.
+MOCK_PLANNER_ENDPOINT = "http://127.0.0.1:1/v1"
 
 PAGE = (
     "<html><body><input id='q' value=''>"
@@ -260,7 +273,7 @@ def smoke_main_flow(ep, planner_cfg, session_dir, dry_run: bool):
         ],
     }]
     mock = None
-    if planner_cfg.endpoint.startswith("http://127.0.0.1"):
+    if planner_cfg.endpoint == MOCK_PLANNER_ENDPOINT:
         mock = MockPlanner(plans)
         mock.start()
         planner_cfg = planner_cfg.model_copy(update={"endpoint": mock.base_url})
@@ -464,16 +477,25 @@ def main() -> int:
 
     session_dir = (Path("sessions") if args.keep_session
                    else Path(tempfile.mkdtemp(prefix="orbital-dive-loop-")))
+    # API key from the environment only (never a CLI flag: argv is visible
+    # in process listings and shell history). Blank values count as unset.
+    # model_copy below preserves it when swapping in local mock endpoints.
+    api_key = os.environ.get(ENV_PLANNER_API_KEY, "").strip() or None
     planner_cfg = PlannerConfig(
-        endpoint=args.planner_url or "http://127.0.0.1:1/v1",
-        timeout=30.0, max_retries=0)
+        endpoint=args.planner_url or MOCK_PLANNER_ENDPOINT,
+        timeout=30.0, max_retries=0,
+        api_key=SecretStr(api_key) if api_key else None)
     if args.planner_url:
         probe = StrataPlanner(planner_cfg)
         if not probe.health():
             print(f"Planner endpoint unreachable: {args.planner_url}")
+            if not api_key:
+                print(f"hint: if the server requires auth, set "
+                      f"{ENV_PLANNER_API_KEY} in the environment and re-run")
             return 1
         probe.close()
-        print(f"Using real planner: {args.planner_url}")
+        print(f"Using real planner: {args.planner_url}"
+              + (" (API key configured)" if api_key else ""))
 
     try:
         with ScratchChrome() as chrome:
