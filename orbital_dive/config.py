@@ -4,11 +4,20 @@ Values follow the design doc: capture native, feed downscaled, gate the
 VLM on change, keep the 2B vision model inside a 2-4 GB VRAM budget so it
 never starves the conversational model. Voice (Phase 1) defaults live in
 voice/config.py and are attached here so load_settings() returns one object.
+
+Secrets never live in this repo: the planner API key is supplied via the
+ORBITAL_PLANNER_API_KEY environment variable (see PlannerConfig.api_key).
 """
 
-from pydantic import BaseModel
+import os
+
+from pydantic import BaseModel, SecretStr
 
 from .voice.config import VoiceConfig
+
+# Env override for the planner API key (T-1563). Read from the environment
+# only — never committed, logged or echoed.
+ENV_PLANNER_API_KEY = "ORBITAL_PLANNER_API_KEY"
 
 
 class CaptureConfig(BaseModel):
@@ -39,6 +48,11 @@ class OcrConfig(BaseModel):
 class PlannerConfig(BaseModel):
     endpoint: str = "http://192.168.1.212:8080/v1"  # Strata
     model: str = "planner"
+    # Optional API key for the Strata endpoint (sent as Authorization: Bearer).
+    # None = no auth header. Set it in config, or override via the
+    # ORBITAL_PLANNER_API_KEY env var (applied by load_settings()). SecretStr
+    # keeps the value out of reprs, dumps and logs.
+    api_key: SecretStr | None = None
     reasoning: bool = False          # control turns stay near-instant
     timeout: float = 30.0            # seconds per request (connect/read/write/pool)
     max_retries: int = 2             # retries for transient failures (5xx/429/network)
@@ -89,5 +103,15 @@ class Settings(BaseModel):
 
 
 def load_settings() -> Settings:
-    """Load settings; env-var overrides come later (Phase 2)."""
-    return Settings()
+    """Load settings with env-var overrides.
+
+    Currently only the planner API key is overridden: a non-empty
+    ORBITAL_PLANNER_API_KEY wins over any config value. The key is read
+    from the environment only — never committed, logged or echoed.
+    """
+    settings = Settings()
+    env_key = os.environ.get(ENV_PLANNER_API_KEY, "").strip()
+    if env_key:
+        settings.planner = settings.planner.model_copy(
+            update={"api_key": SecretStr(env_key)})
+    return settings

@@ -7,7 +7,11 @@ reasoning off by default (``PlannerConfig.reasoning``).
 
 OpenAI-compatible chat/completions over httpx against a configurable
 local endpoint (Strata). No hosted APIs: ``cfg.endpoint`` must point at
-the lab's own model server. Two ways to get a decision:
+the lab's own model server. When ``cfg.api_key`` is set (config or the
+ORBITAL_PLANNER_API_KEY env override), every request — including the
+/models health check — carries ``Authorization: Bearer <key>``. The key
+is a SecretStr: it never appears in payloads, logs or error messages.
+Two ways to get a decision:
 
 * ``decide(context)`` — plain-text plan/subgoals.
 * ``plan_actions(context)`` — structured steps parsed with pydantic into
@@ -172,6 +176,16 @@ class StrataPlanner:
 
     # -- request building --------------------------------------------------
 
+    def _auth_headers(self) -> dict[str, str]:
+        """Bearer auth header when an API key is configured (else empty).
+
+        Applied per request so it also covers caller-injected httpx
+        clients. The key value is only ever read here, never logged.
+        """
+        if self.cfg.api_key is None:
+            return {}
+        return {"Authorization": f"Bearer {self.cfg.api_key.get_secret_value()}"}
+
     def _payload(
         self,
         messages: list[dict[str, Any]],
@@ -219,7 +233,8 @@ class StrataPlanner:
         last_exc: Exception | None = None
         for attempt in range(self.cfg.max_retries + 1):
             try:
-                resp = self._client.post("/chat/completions", json=payload)
+                resp = self._client.post("/chat/completions", json=payload,
+                                         headers=self._auth_headers())
                 if resp.status_code >= 500 or resp.status_code == 429:
                     raise httpx.HTTPStatusError(
                         f"server returned {resp.status_code}",
@@ -274,7 +289,8 @@ class StrataPlanner:
         last_exc: Exception | None = None
         for attempt in range(self.cfg.max_retries + 1):
             try:
-                with self._client.stream("POST", "/chat/completions", json=payload) as resp:
+                with self._client.stream("POST", "/chat/completions", json=payload,
+                                         headers=self._auth_headers()) as resp:
                     if resp.status_code >= 500 or resp.status_code == 429:
                         raise httpx.HTTPStatusError(
                             f"server returned {resp.status_code}",
@@ -337,7 +353,8 @@ class StrataPlanner:
         last_exc: Exception | None = None
         for attempt in range(self.cfg.max_retries + 1):
             try:
-                with self._client.stream("POST", "/chat/completions", json=payload) as resp:
+                with self._client.stream("POST", "/chat/completions", json=payload,
+                                         headers=self._auth_headers()) as resp:
                     if resp.status_code >= 500 or resp.status_code == 429:
                         raise httpx.HTTPStatusError(
                             f"server returned {resp.status_code}",
@@ -430,7 +447,7 @@ class StrataPlanner:
     def health(self) -> bool:
         """True when the configured endpoint answers /models (smoke check)."""
         try:
-            resp = self._client.get("/models")
+            resp = self._client.get("/models", headers=self._auth_headers())
             return resp.status_code == 200
         except httpx.HTTPError:
             return False

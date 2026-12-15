@@ -378,3 +378,68 @@ def test_context_manager_closes_client():
     with make_planner(handler) as planner:
         assert planner.decide("ctx") == "ok"
     assert planner._client.is_closed
+
+
+# -- API-key auth (T-1563) -------------------------------------------------------
+
+
+def test_api_key_sent_as_bearer_on_all_calls():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("Authorization")))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "planner"}]})
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(
+                200, content=sse_body([delta_chunk(content="ok")]),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(200, json=completion(ACTION_JSON))
+
+    planner = make_planner(handler, api_key="test-key-123")
+    assert planner.health() is True
+    planner.decide("ctx")
+    assert list(planner.stream_decide("ctx")) == ["ok"]
+    planner.plan_actions("ctx")
+    assert len(seen) == 4
+    for _path, auth in seen:
+        assert auth == "Bearer test-key-123"
+
+
+def test_no_authorization_header_without_api_key():
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("Authorization")
+        return httpx.Response(200, json=completion("ok"))
+
+    planner = make_planner(handler)
+    planner.decide("ctx")
+    assert seen["auth"] is None
+
+
+def test_api_key_not_in_request_body_or_logs(caplog):
+    seen = {}
+
+    def handler(request):
+        seen["body"] = request.content
+        return httpx.Response(200, json=completion("ok"))
+
+    planner = make_planner(handler, api_key="secret-key-abc")
+    planner.decide("ctx")
+    assert b"secret-key-abc" not in seen["body"]
+    assert "secret-key-abc" not in caplog.text
+
+
+def test_api_key_401_error_never_leaks_key():
+    def handler(request):
+        return httpx.Response(
+            401, json={"error": {"type": "authentication_error",
+                                 "message": "missing or wrong API key"}})
+
+    planner = make_planner(handler, api_key="secret-key-abc", max_retries=2)
+    with pytest.raises(PlannerError) as excinfo:
+        planner.decide("ctx")
+    assert "rejected (401)" in str(excinfo.value)
+    assert "secret-key-abc" not in str(excinfo.value)
