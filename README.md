@@ -48,6 +48,13 @@ two-PC architecture, builder notes, resolution/frame-rate strategy).
 - Gate the VLM, not the capture: cheap pixel-diff on every frame, VLM only on
   change or right before a decision.
 
+## Platform plan
+
+Development starts in WSL (scaffolding, planner client, smoke tests). Once the
+initial batch of tickets is complete, the repo moves to Windows proper: the
+capture, UIA/SendInput execution and overlay work needs native Windows APIs,
+so everything after the scaffolding phase is built and run there.
+
 ## Roadmap (from the design doc)
 
 - Phase 1: latency polish — streaming STT partials, sentence-level TTS, barge-in.
