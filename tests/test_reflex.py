@@ -6,11 +6,15 @@ micro-steps, and the per-verb dispatch surface.
 """
 
 import logging
+import threading
+import time
 
 import pytest
 
+from orbital_dive.config import SafetyConfig
 from orbital_dive.executor.reflex import ActionResult, ReflexExecutor, Subgoal
 from orbital_dive.safety.gate import DangerousActionGate, Verdict
+from orbital_dive.safety.input_priority import InputPriorityHook
 
 
 class FakeUIA:
@@ -244,33 +248,90 @@ def test_backend_exception_is_contained():
 # -- safety gate --------------------------------------------------------------------
 
 
+def fast_gate(**cfg_kwargs) -> DangerousActionGate:
+    """Real gate with a fake clock/sleep so preview pauses are instant."""
+    now = [1000.0]
+
+    def fake_sleep(dt):
+        now[0] += dt
+
+    return DangerousActionGate(
+        SafetyConfig(**cfg_kwargs),
+        hook=InputPriorityHook(idle_seconds=SafetyConfig().user_idle_seconds,
+                               clock=lambda: now[0]),
+        clock=lambda: now[0], sleep=fake_sleep, poll_interval=0.05)
+
+
 def test_gate_blocks_irreversible_before_any_backend_call():
-    ex, uia, cdp, inp = make_executor()
-    result = ex.execute_detailed(Subgoal("delete", "invoice.pdf"))
+    # 'delete invoice 2847' trips the money signal: guard score < 0.6, so
+    # it queues for human confirmation. Reject it -> gated, nothing ran.
+    gate = fast_gate()
+    ex, uia, cdp, inp = make_executor(gate=gate)
+    results = []
+    t = threading.Thread(target=lambda: results.append(
+        ex.execute_detailed(Subgoal("delete", "invoice 2847"))))
+    t.start()
+    for _ in range(200):
+        if gate.pending_confirmations():
+            break
+        time.sleep(0.01)
+    assert gate.pending_confirmations(), "risky step must queue for confirmation"
+    gate.reject_next()
+    t.join(timeout=5)
+    result = results[0]
     assert not result.ok and result.gated
     assert uia.calls == [] and cdp.calls == [] and inp.calls == []
     assert "safety gate" in result.detail
 
 
-def test_gate_preview_pause_happens_then_still_blocked():
-    class SlowGate(DangerousActionGate):
-        def check(self, action, target):
-            v = super().check(action, target)
-            if not v.allowed:
-                v.preview_seconds = 0.05
-            return v
-
-    ex, uia, cdp, inp = make_executor(gate=SlowGate())
-    import time
-    t0 = time.monotonic()
-    result = ex.execute_detailed(Subgoal("send", "email to all"))
-    assert time.monotonic() - t0 >= 0.05
-    assert not result.ok and result.gated
+def test_gate_preview_pause_happens_then_executes():
+    # 'click' on a button named "Delete draft" is reversible as a verb but
+    # risky by target: guard-scored (0.7 >= 0.6), no queue, no preview —
+    # it executes. The irreversible-verb preview path is covered by
+    # test_gate.py::test_irreversible_runs_after_preview_elapses.
+    gate = fast_gate()
+    ex, uia, cdp, inp = make_executor(gate=gate)
+    result = ex.execute_detailed(Subgoal("click", "Delete draft button"))
+    assert result.ok and not result.gated
+    assert result.backend == "uia"  # dispatched after the gate cleared it
+    assert uia.calls == [("click", "Delete draft button")]
     assert inp.calls == []
 
 
+def test_kill_during_preview_blocks_step():
+    # Force the preview path for a reversible verb by classifying it
+    # irreversible; the kill chord during the pause must block the step.
+    class PreviewGate(DangerousActionGate):
+        def classify(self, action, target=""):
+            return "irreversible", 1.0
+
+    now = [1000.0]
+
+    def fake_sleep(dt):
+        now[0] += dt
+
+    gate = PreviewGate(
+        SafetyConfig(),
+        hook=InputPriorityHook(clock=lambda: now[0]),
+        clock=lambda: now[0], sleep=fake_sleep, poll_interval=0.05)
+    original_sleep = gate._sleep
+
+    def sleep_then_kill(dt):
+        original_sleep(dt)
+        for vk in (0x11, 0x12, 0x4B):  # Ctrl+Alt+K
+            gate.hook.note_input(vk)
+
+    gate._sleep = sleep_then_kill
+    ex, uia, cdp, inp = make_executor(gate=gate)
+    result = ex.execute_detailed(Subgoal("click", "Save button"))
+    assert not result.ok and result.gated
+    assert uia.calls == [] and cdp.calls == [] and inp.calls == []
+
+
 def test_gate_subclass_can_allow_on_second_check():
-    class ConfirmingGate(DangerousActionGate):
+    class ConfirmingGate:
+        """Check-only gate (no run()): exercises the legacy preview path."""
+
         def __init__(self):
             self.checks = 0
 

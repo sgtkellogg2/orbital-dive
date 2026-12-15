@@ -47,9 +47,21 @@ class PlannerConfig(BaseModel):
     temperature: float = 0.2
 
 
+class GuardConfig(BaseModel):
+    endpoint: str = "http://192.168.1.212:8080/v1"  # local model server
+    model: str = "guard"
+    timeout: float = 5.0             # guard calls must stay fast; fallback on timeout
+
+
 class SafetyConfig(BaseModel):
     gate_pause_seconds: float = 3.0  # preview time before irreversible actions
     cancel_between_micro_actions: bool = True
+    user_idle_seconds: float = 1.5   # human input counts as active until this idle
+    pause_on_user_input: bool = True # yield the desktop while the human is active
+    cancel_on_user_input: bool = True  # input during a preview pause cancels it
+    guard_min_confidence: float = 0.6  # below this, queue for human confirmation
+    guard_all_actions: bool = False  # score reversible actions too (slower)
+    confirm_timeout_seconds: float = 120.0  # queued actions expire unapproved
 
 
 class Settings(BaseModel):
@@ -58,6 +70,7 @@ class Settings(BaseModel):
     ocr: OcrConfig = OcrConfig()
     planner: PlannerConfig = PlannerConfig()
     safety: SafetyConfig = SafetyConfig()
+    guard: GuardConfig = GuardConfig()
     voice: VoiceConfig = VoiceConfig()
 
 

@@ -9,6 +9,12 @@ Two-tier dispatch: this fast reflex layer runs under the slow LLM planner
 — the planner hands over Subgoals (see planner.strata_client.ActionPlan),
 the reflex executes them without further model round trips, and only
 surprises go back upstairs.
+
+Safety envelope (Phase 5): every subgoal goes through ``gate.run()`` —
+reversibility classification, guard scoring, preview pause / human-
+confirmation queue for risky steps, and user-input priority — then long
+typing is split into cancellable chunks checked against the gate's
+input-priority hook between slices.
 """
 
 from __future__ import annotations
@@ -16,9 +22,9 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from ..safety.gate import DangerousActionGate, Verdict
+from ..safety.gate import DangerousActionGate, Verdict, gated_micro_steps
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +64,10 @@ class ReflexExecutor:
     """Dispatches subgoals through UIA / CDP / SendInput behind the gate.
 
     Backends are injected (any may be None); ``gate`` defaults to a fresh
-    DangerousActionGate. ``dry_run=True`` logs every intended action and
-    returns success without touching any backend. ``cancel`` is checked
-    between micro-steps so a human interrupt takes effect promptly.
+    DangerousActionGate (``None`` disables the safety envelope — tests
+    only). ``dry_run=True`` logs every intended action and returns success
+    without touching any backend. ``cancel`` is checked between micro-steps
+    so a human interrupt takes effect promptly.
     """
 
     def __init__(self, uia=None, cdp=None, input_layer=None, *,
@@ -76,17 +83,17 @@ class ReflexExecutor:
         self.cancel = cancel            # callable() -> bool, checked per step
         self.on_action = on_action      # callable(ActionResult) observer hook
         self.last_result: ActionResult | None = None
+        self._dispatch_result: ActionResult | None = None
 
     # -- gate ------------------------------------------------------------------
 
     def _check_gate(self, subgoal: Subgoal) -> Verdict:
-        """Every action passes the gate; irreversible verbs stay blocked.
+        """Check-only path for custom gate objects without run().
 
         A blocked verdict carries preview_seconds: the overlay shows the
         preview bubble during that pause and the human may cancel between
         micro-steps. Execution only proceeds when the gate itself allows
-        the action (e.g. a gate subclass with a confirmation flow); the
-        reflex never self-confirms an irreversible action.
+        the action; the reflex never self-confirms an irreversible action.
         """
         action = f"{subgoal.verb} {subgoal.target}".strip()
         verdict = self.gate.check(action, subgoal.target)
@@ -100,7 +107,17 @@ class ReflexExecutor:
         return verdict
 
     def _cancelled(self) -> bool:
-        return bool(self.cancel is not None and self.cancel())
+        if self.cancel is not None and self.cancel():
+            return True
+        hook = getattr(self.gate, "hook", None)
+        return bool(hook is not None and hook.killed)
+
+    def _gate_blocks(self, subgoal: Subgoal) -> bool:
+        """Pure classification block (no preview wait): irreversible verbs
+        stay blocked even in dry-run — the preview/confirmation flow in
+        gate.run() is the only way they execute."""
+        action = f"{subgoal.verb} {subgoal.target}".strip()
+        return not self.gate.check(action, subgoal.target).allowed
 
     # -- dispatch ----------------------------------------------------------------
 
@@ -112,26 +129,105 @@ class ReflexExecutor:
         if self._cancelled():
             return self._finish(ActionResult(ok=False, detail="cancelled"))
 
+        self._dispatch_result = None
+        if hasattr(self.gate, "run"):
+            # Full Phase 5 flow: classify, guard-score, preview/confirm,
+            # user-input priority — then the micro-step dispatch below.
+            outcome = self.gate.run(subgoal, self._run_micro_steps)
+            result = self._dispatch_result
+            if result is None:
+                # Never dispatched: blocked by preview/confirm/kill/priority.
+                result = ActionResult(
+                    ok=False, gated=True,
+                    detail=f"blocked by safety gate: {outcome.detail}")
+            elif outcome.killed:
+                result = ActionResult(
+                    ok=False, backend=result.backend, gated=True,
+                    detail=f"blocked by safety gate: {outcome.detail}")
+            # A dispatched-but-failed step keeps its own detail (backend
+            # miss, exception, mid-sequence cancel) — gate.run() reports
+            # every False as "step cancelled", which would mask the cause.
+            return self._finish(result)
+
         verdict = self._check_gate(subgoal)
         if not verdict.allowed:
             return self._finish(ActionResult(
                 ok=False, gated=True,
                 detail=f"blocked by safety gate: {verdict.reason}"))
+        ok = self._run_micro_steps(subgoal)
+        result = self._dispatch_result
+        if result is None:
+            result = ActionResult(ok=False, detail="cancelled")
+        return self._finish(result)
 
+    def _run_micro_steps(self, subgoal: Subgoal) -> bool:
+        """gate.run() callback: split into cancellable slices, then dispatch.
+
+        Long typing is chunked so a kill/cancel mid-text stops the rest;
+        the hook is checked between slices (user-input priority pauses,
+        kill wins immediately). The dispatch result is stashed for
+        execute_detailed to turn into an ActionResult.
+        """
+        steps = self.plan_micro_steps(subgoal)
+        if len(steps) > 1:
+            ok = gated_micro_steps(self.gate.hook, steps, self._run_one,
+                                   poll_interval=self.gate.poll_interval)
+            if self._dispatch_result is None:
+                self._dispatch_result = ActionResult(ok=ok)
+            elif ok:
+                self._dispatch_result.ok = True
+            return ok
+        ok = self._run_one(subgoal)
+        if self._dispatch_result is None:
+            self._dispatch_result = ActionResult(ok=ok)
+        return ok
+
+    def _run_step(self, subgoal: Subgoal) -> ActionResult:
+        """Gate-approved execution: dry-run logging or backend dispatch."""
         if self.dry_run:
+            # Dry-run never executes, so irreversible verbs stay blocked
+            # outright — the preview/confirm flow is for real execution.
+            if self._gate_blocks(subgoal):
+                return ActionResult(
+                    ok=False, gated=True,
+                    detail="blocked by safety gate: irreversible action "
+                           "(dry-run never executes)")
             backend = self._choose_backend(subgoal)
             logger.info("[dry-run] %s %r value=%r via %s",
                         subgoal.verb, subgoal.target, subgoal.value, backend)
-            return self._finish(ActionResult(
+            return ActionResult(
                 ok=True, backend=backend, dry_run=True,
-                detail=f"would {subgoal.verb} {subgoal.target!r} via {backend}"))
-
+                detail=f"would {subgoal.verb} {subgoal.target!r} via {backend}")
         try:
-            result = self._dispatch(subgoal)
+            return self._dispatch(subgoal)
         except Exception as exc:
             logger.exception("reflex step failed: %s %r", subgoal.verb, subgoal.target)
-            result = ActionResult(ok=False, detail=f"{type(exc).__name__}: {exc}")
-        return self._finish(result)
+            return ActionResult(ok=False, detail=f"{type(exc).__name__}: {exc}")
+
+    def plan_micro_steps(self, subgoal: Subgoal) -> list[Subgoal]:
+        """Split a subgoal into cancellable slices.
+
+        Typing splits into small chunks so a cancel mid-text stops the
+        rest; everything else is a single slice.
+        """
+        if (subgoal.verb == "type" and len(subgoal.value) > 16
+                and self.gate is not None
+                and getattr(getattr(self.gate, "cfg", None),
+                            "cancel_between_micro_actions", False)):
+            return [Subgoal("type", subgoal.target, subgoal.value[i:i + 16])
+                    for i in range(0, len(subgoal.value), 16)]
+        return [subgoal]
+
+    def _run_one(self, step: Subgoal) -> bool:
+        """One micro-slice through the backends (override point for tests).
+
+        Stashes the ActionResult so execute_detailed can report backend
+        and detail; overridden implementations that only return bool leave
+        the stash empty and a plain success/failure result is synthesized.
+        """
+        result = self._run_step(step)
+        self._dispatch_result = result
+        return result.ok
 
     def execute_plan(self, subgoals: list[Subgoal]) -> list[ActionResult]:
         """Run micro-steps in order; stop at the first failure or cancel."""
