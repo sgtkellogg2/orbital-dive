@@ -21,6 +21,7 @@ dependencies = [
     "sounddevice; sys_platform == 'win32'",
     "faster-whisper>=1.0; sys_platform == 'win32'",
     "pytesseract",
+    "websocket-client",
 ]
 
 [project.optional-dependencies]
