@@ -84,6 +84,21 @@ anywhere; the window itself needs pywin32 on Windows. To see it live:
 While it runs, click and type through it into another app — input must
 pass through and focus must never jump to the overlay.
 
+## Capture smoke test (Windows only)
+
+The Phase 2 capture stage (`orbital_dive/capture/`) wires Windows Graphics
+Capture (via `windows-capture`) into a two-tier rolling frame buffer
+(native frames for crops, downscaled frames for the VLM) and a cheap
+per-frame pixel diff that emits text screen-delta events into the planner
+context. The diff runs on every frame; the VLM is only invoked on change
+or right before a decision. To see it live:
+
+    python scripts/smoke_capture.py --seconds 10
+
+Move windows or open a dialog while it runs: you should see native 4K
+frames arriving at the configured fps and `[screen-delta]` events printed
+for the changes. Nothing is written to disk (zero retention).
+
 ## Setup
 
 On Windows (the real runtime):
