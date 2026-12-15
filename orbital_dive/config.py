@@ -64,6 +64,19 @@ class SafetyConfig(BaseModel):
     confirm_timeout_seconds: float = 120.0  # queued actions expire unapproved
 
 
+class LoopConfig(BaseModel):
+    """Closed-loop budgets and session-log knobs (T-1548)."""
+
+    steps_per_turn: int = 8          # max planner steps executed per turn
+    turn_wall_seconds: float = 60.0  # wall-clock cap per turn (checked between steps)
+    max_turns: int = 0               # run_turns() cap; 0 = until stopped
+    reobserve_settle_seconds: float = 0.4  # let the screen settle after a plan
+    idle_poll_seconds: float = 0.2   # wait-for-instruction poll interval
+    context_max_chars: int = 6000    # planner context budget (text only)
+    context_max_history: int = 12    # turn records kept in the context
+    session_dir: str = "sessions"    # JSONL session logs (git-ignored)
+
+
 class Settings(BaseModel):
     capture: CaptureConfig = CaptureConfig()
     vision: VisionConfig = VisionConfig()
@@ -72,6 +85,7 @@ class Settings(BaseModel):
     safety: SafetyConfig = SafetyConfig()
     guard: GuardConfig = GuardConfig()
     voice: VoiceConfig = VoiceConfig()
+    loop: LoopConfig = LoopConfig()
 
 
 def load_settings() -> Settings:
