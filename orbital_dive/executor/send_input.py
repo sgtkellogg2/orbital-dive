@@ -134,18 +134,15 @@ class SendInputLayer:
         self._KEYBDINPUT = KEYBDINPUT
 
         user32 = ctypes.windll.user32
-        user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
-        user32.SendInput.restype = wt.UINT
-        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-        user32.GetSystemMetrics.restype = ctypes.c_int
         self._user32 = user32
+        # NOTE: no argtypes/restype overrides on user32 functions — they
+        # are process-global and would break other libraries (uiautomation
+        # has its own INPUT struct and calls SendInput with it).
 
         # Per-monitor DPI awareness so our coordinates match UIA bounds
         # and captured frames on scaled displays. Best effort: a process
         # can only set awareness once; later calls fail harmlessly.
         try:
-            user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-            user32.SetProcessDpiAwarenessContext.restype = ctypes.c_void_p
             user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
         except (AttributeError, OSError):
             try:

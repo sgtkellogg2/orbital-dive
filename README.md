@@ -99,6 +99,25 @@ Move windows or open a dialog while it runs: you should see native 4K
 frames arriving at the configured fps and `[screen-delta]` events printed
 for the changes. Nothing is written to disk (zero retention).
 
+## Executor smoke test (Windows only)
+
+The Phase 3 executor (`orbital_dive/executor/`) is the two-tier action
+layer under the planner: UIA patterns for native Windows apps, DOM + CDP
+for browsers, SendInput coordinates as the pixel fallback — every action
+passes the safety gate first, and `dry_run=True` logs intended actions
+without executing. To see it live:
+
+    python scripts/smoke_executor.py --launch-chrome
+
+Checks, in order: a dry-run plan (nothing executes, gate still blocks
+irreversible verbs), SendInput + UIA against a scratch Notepad window it
+opens and closes without saving (cursor move, click, typing verified by
+UIA read-back, tree snapshot, reflex type step), and CDP against a
+scratch headless Chrome (query, type, click, DOM read-back). Use
+`--dry-run` for a no-input pass, or `--cdp-port 9222` to target a browser
+you started yourself with `--remote-debugging-port=9222`. Unit tests
+(`pytest`) run anywhere with fake backends.
+
 ## Setup
 
 On Windows (the real runtime):

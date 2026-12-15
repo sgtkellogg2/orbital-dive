@@ -55,7 +55,11 @@ class CDPEndpoint:
         import websocket  # websocket-client
 
         try:
-            self._ws = websocket.create_connection(self.ws_url, timeout=self.timeout)
+            # Chrome 111+ rejects DevTools WebSocket handshakes that carry
+            # an Origin header unless --remote-allow-origins is set; a
+            # native CDP client sends no Origin at all.
+            self._ws = websocket.create_connection(
+                self.ws_url, timeout=self.timeout, suppress_origin=True)
         except Exception as exc:
             raise CDPError(f"cannot connect to {self.ws_url}: {exc}") from exc
 
