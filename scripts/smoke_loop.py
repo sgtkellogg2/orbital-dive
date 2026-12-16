@@ -273,6 +273,11 @@ def smoke_main_flow(ep, planner_cfg, session_dir, dry_run: bool):
         ],
     }]
     mock = None
+    # An explicit --planner-url means a real model decides the plan: its
+    # length is whatever the task needs (the lab Strata plans 3 steps for
+    # this page, the scripted mock below always 4). Only the mock path
+    # may assert an exact step count.
+    real_planner = planner_cfg.endpoint != MOCK_PLANNER_ENDPOINT
     if planner_cfg.endpoint == MOCK_PLANNER_ENDPOINT:
         mock = MockPlanner(plans)
         mock.start()
@@ -283,7 +288,11 @@ def smoke_main_flow(ep, planner_cfg, session_dir, dry_run: bool):
         result = loop.run_turn("type orbital-loop into the box and press Go")
         check("turn completed", result.ok and result.reason == "completed",
               f"reason={result.reason}, {len(result.steps)} steps")
-        check("all four steps ran", len(result.steps) == 4)
+        if real_planner:
+            check("plan executed steps", len(result.steps) >= 1,
+                  f"{len(result.steps)} steps (plan-agnostic)")
+        else:
+            check("all four steps ran", len(result.steps) == 4)
         if not dry_run:
             out = ep.read("#out")
             check("DOM reflects the actions (re-observe verified)",
@@ -303,8 +312,11 @@ def smoke_main_flow(ep, planner_cfg, session_dir, dry_run: bool):
                          "step_result", "reobserve", "turn_end"):
             check(f"log has {expected}", expected in events)
         summary = replay_summary(records)
-        check("replay counts 4 ok steps", summary["steps_ok"] == 4,
-              json.dumps(summary["events"]))
+        check("replay counts every executed step ok",
+              summary["steps_ok"] == len(result.steps)
+              and summary["steps_failed"] == 0,
+              f"{summary['steps_ok']} ok of {len(result.steps)} run; "
+              + json.dumps(summary["events"]))
         print(f"  session log: {loop.log.path}")
         return loop.log.path
     finally:
