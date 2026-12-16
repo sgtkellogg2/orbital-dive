@@ -288,9 +288,29 @@ def test_plan_actions_strict_json():
         Subgoal(verb="wait", target="dialog", value="1"),
     ]
     body = seen["body"]
-    assert body["response_format"] == {"type": "json_object"}
+    # Strata rejects response_format combined with tools ("structured
+    # response_format with tools/MCP is not supported", HTTP 400), so the
+    # JSON-in-content contract is carried by the system prompt + tools only.
+    assert "response_format" not in body
     assert body["tools"][0]["function"]["name"] == "plan_steps"
     assert body["reasoning_effort"] == "none"
+
+
+def test_plan_actions_survives_strata_response_format_rejection():
+    """Regression: a server that 400s on response_format+tools must still
+    get a usable plan_actions request (no response_format alongside tools)."""
+    def handler(request):
+        body = json.loads(request.content)
+        if "response_format" in body and body.get("tools"):
+            return httpx.Response(400, json={"error": {
+                "type": "invalid_request_error",
+                "message": "structured response_format with tools/MCP is not supported"}})
+        return httpx.Response(200, json=completion(ACTION_JSON))
+
+    planner = make_planner(handler)
+    plan = planner.plan_actions("editor has unsaved changes")
+    assert plan.steps[0].verb == "click"
+    assert plan.steps[0].target == "Save button"
 
 
 def test_plan_actions_tolerates_markdown_fences():

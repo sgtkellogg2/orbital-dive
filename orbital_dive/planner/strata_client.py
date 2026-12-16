@@ -424,12 +424,16 @@ class StrataPlanner:
         with pydantic; raises PlannerError on unusable output.
         """
         messages = self._messages(context, ACTION_SYSTEM_PROMPT)
+        # No response_format here: the real Strata endpoint rejects it when
+        # combined with tools ("structured response_format with tools/MCP is
+        # not supported", HTTP 400). The strict-JSON contract is carried by
+        # ACTION_SYSTEM_PROMPT; servers with function calling may instead
+        # answer with a plan_steps tool call — both forms are parsed below.
         payload = self._payload(
             messages,
             stream=False,
             reasoning=reasoning,
             tools=ACTION_TOOLS,
-            response_format={"type": "json_object"},
         )
         data = self._request_json(payload)
         try:
