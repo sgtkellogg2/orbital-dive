@@ -42,7 +42,7 @@ two-PC architecture, builder notes, resolution/frame-rate strategy).
                    events (engines reused from the max_headroom voice avatar)
       config.py    frame rates, model endpoints, VRAM budget knobs
     tests/         smoke tests that run anywhere (no Windows APIs required)
-    scripts/       setup helpers
+    scripts/       setup helpers, stage smokes, the desktop runner
 
 ## Runtime notes
 
@@ -261,6 +261,54 @@ CDP with a scripted local mock planner (or the lab Strata via
 the gate's confirmation queue + reject, and JSONL replay. Exit code 0 =
 every check passed. The loop's decision logic (context, budgets, stop,
 log, voice intake) is unit-tested anywhere with fakes — no Windows APIs.
+
+## Desktop runner (one command)
+
+`scripts/run_desktop.py` is the desktop entry point: it wires the real
+DesktopCapture feed, the small-VLM screen summarizer (delta-gated per
+`config.py`), the overlay (agent cursor + click ripples, action captions,
+dangerous-action preview bubbles), the safety gate and the closed loop
+into one command, with a JSONL session log under `sessions/` (git-ignored).
+Windows only — the Cockpit PC, not WSL:
+
+    python scripts/run_desktop.py "open Notepad and type hello"
+    python scripts/run_desktop.py "..." --planner-url http://192.168.1.212:8080/v1
+
+The planner API key comes **only** from the `ORBITAL_PLANNER_API_KEY`
+environment variable (see "Planner API key" below) — never a CLI flag,
+never logged. The runner health-checks the planner endpoint before
+starting, then runs one closed-loop turn for the goal (perceive -> plan
+-> gate -> execute -> re-observe) and exits; every step lands in the
+session log, flushed per record so a kill mid-turn stays replayable.
+
+Stopping: the global **Ctrl+Alt+K** kill hotkey is active the whole time
+the runner runs and stops the loop mid-action (between micro-steps);
+**Ctrl+C** in the console fires the same clean emergency stop. Either
+way the runner tears down capture, overlay and input hooks and exits 0.
+
+### Desktop runner smoke check
+
+The code-level check runs anywhere (WSL included). It drives the exact
+`DesktopRunner` wiring with a fake frame source, recording overlay and
+recording executor backends — the hook, gate, loop, summarizer and
+planner clients are the real ones (scripted in-process transports). The
+Ctrl+Alt+K chord is fed through `InputPriorityHook.note_input()`, the
+same entry point the Windows hook callbacks feed (the low-level hook
+ignores injected input by design, so no physical keypress is needed):
+
+    python scripts/smoke_desktop_runner.py          # any platform
+    python scripts/smoke_desktop_runner.py --live   # Windows: real stages
+
+It proves the runner starts, captures frames through the real sink
+wiring (buffer + diff + delta events), perceives, executes a plan
+through the gate with the agent cursor mirrored onto the overlay, and
+stops cleanly on Ctrl+Alt+K and on the Ctrl+C interrupt path — with the
+session log recording the stop reason. `--live` swaps in the real
+DesktopCapture, OverlayLayer and installed input hook; executor backends
+stay recording fakes, so no input is injected into your apps (stay idle:
+human input pauses the agent by design). `tests/test_desktop_runner.py`
+asserts all of this end to end (subprocess exit codes included) as part
+of `pytest`.
 
 ## Setup
 
