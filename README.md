@@ -200,6 +200,24 @@ During the preview countdown, type or move the mouse to cancel; during
 the final long action, press Ctrl+Alt+K to kill it. The overlay shows
 captions and the preview bubble throughout.
 
+### Kill-hotkey code check (any platform)
+
+The Ctrl+Alt+K kill hotkey can be verified without a physical keypress
+(the low-level hook ignores injected/synthetic input by design). The
+code-level counterpart of the safety smoke feeds the chord through
+`InputPriorityHook.note_input()` — the same entry point the Windows
+hook callbacks feed — and runs the same flow, including the real closed
+loop for the long action:
+
+    python scripts/smoke_kill_hotkey.py --kill-at preview   # kill mid-countdown
+    python scripts/smoke_kill_hotkey.py --kill-at action    # kill mid-action (default)
+
+Both scenarios must print the kill confirmation (`2/4 preview: killed by
+hotkey` / `4/4 kill hotkey stopped the loop mid-action (correct!)`) and
+exit 0. `tests/test_kill_hotkey.py` asserts this end to end (subprocess
+exit codes included) plus the hook/gate/loop kill paths in-process; it
+runs anywhere as part of `pytest`.
+
 ## Closed loop (the MVP demo)
 
 The closed loop (`orbital_dive/loop/`) wires the stages end to end:
